@@ -185,6 +185,7 @@ def heal(a):   # a local slot an operator has seen to (the GPU reset): handed ou
     c.execute("COMMIT"); print(f"{a[0]}: " + ("idle again" if n else "not unhealthy")); return 0 if n else 1
 
 def note(a):
+    if len(a) < 2 or a[0].startswith("-"): print("coord note AGENT TEXT...   (the agent's latest note: shown on the dashboard)"); return 2
     db().execute("INSERT OR REPLACE INTO notes VALUES(?,?,?)", (a[0], time.time(), " ".join(a[1:])[:500])); return 0
 
 # ------------------------------------------------------------------ the scheduler
