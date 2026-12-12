@@ -1,0 +1,10 @@
+# systemd --user unit: cp contrib/coord.service ~/.config/systemd/user/ && systemctl --user enable --now coord
+[Unit]
+Description=coordinator scheduler
+[Service]
+ExecStart=/usr/bin/env python3 %h/coordinator/coordinator/cli.py daemon
+Restart=always
+RestartSec=5
+KillMode=process
+[Install]
+WantedBy=default.target

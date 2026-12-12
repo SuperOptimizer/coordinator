@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>coordinator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --bg:#fbfbfa; --fg:#1d1d1b; --mut:#6b6b66; --line:#e3e2de; --ok:#2f7d4f; --bad:#b3362c; --run:#2a5fa8; --warn:#a8741a; }
+@media (prefers-color-scheme: dark) { :root { --bg:#161615; --fg:#e8e7e3; --mut:#9a9993; --line:#2e2d2a; --ok:#5fb37f; --bad:#e0685d; --run:#6a9be0; --warn:#d8a54a; } }
+body { background:var(--bg); color:var(--fg); font:13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin:0; padding:16px 20px; }
+h1 { font-size:15px; margin:0 0 12px; font-weight:600; } h2 { font-size:13px; margin:18px 0 6px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+table { border-collapse:collapse; width:100%; } td, th { padding:3px 8px 3px 0; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; white-space:nowrap; }
+th { color:var(--mut); font-weight:500; } td.cmd { white-space:normal; max-width:520px; overflow-wrap:anywhere; }
+.done{color:var(--ok)} .failed,.lost{color:var(--bad)} .running,.busy{color:var(--run)} .queued,.renting{color:var(--warn)} .mut{color:var(--mut)}
+.grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap:0 28px; }
+.tiles { display:flex; gap:24px; flex-wrap:wrap; margin-bottom:4px; } .tile b { display:block; font-size:18px; font-weight:600; }
+pre { background:transparent; border:1px solid var(--line); padding:8px; overflow:auto; max-height:320px; margin:0; }
+svg { vertical-align:middle; } .bar { display:inline-block; height:8px; background:var(--run); vertical-align:middle; }
+</style></head><body>
+<h1>coordinator <span id="age" class="mut"></span></h1>
+<div class="tiles" id="money"></div>
+<div class="grid">
+ <div><h2>Jobs</h2><table id="jobs"></table></div>
+ <div><h2>Machines</h2><table id="hosts"></table>
+      <h2>Agents</h2><table id="notes"></table>
+      <h2>Events</h2><table id="events"></table></div>
+</div>
+<h2>Runs</h2><table id="runs"></table>
+<div id="panels"></div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const dur = s => s == null ? "" : s < 90 ? Math.round(s) + "s" : s < 5400 ? Math.round(s / 60) + "m" : (s / 3600).toFixed(1) + "h";
+const ago = (t, now) => t ? dur(now - t) : "";
+function spark(pts) {
+  const v = pts.filter(p => p[1] != null); if (v.length < 2) return "";
+  const xs = v.map(p => p[0]), ys = v.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const W = 140, H = 24, d = v.map((p, i) => (i ? "L" : "M") + ((p[0] - x0) / ((x1 - x0) || 1) * W).toFixed(1) + "," + (H - (p[1] - y0) / ((y1 - y0) || 1) * H).toFixed(1)).join("");
+  return `<svg width="${W}" height="${H}"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
+}
+function render(s) {
+  const now = s.now; $("age").textContent = new Date(now * 1000).toLocaleTimeString();
+  const m = s.money;
+  $("money").innerHTML = !m ? "" : m.error ? `<div class="tile mut">money: ${esc(m.error)}</div>` :
+    `<div class="tile">credit<b>$${m.credit.toFixed(2)}</b></div><div class="tile">burn<b>$${m.burn.toFixed(3)}/h</b></div>` +
+    Object.entries(m.by_purpose).map(([k, v]) => `<div class="tile">${esc(k)}<b>$${v.toFixed(3)}</b><span class="mut">cap ${m.caps[k] ?? "-"}</span></div>`).join("") +
+    `<div class="tile">total cap<b>$${(m.caps.total ?? 0).toFixed(2)}/h</b></div>` +
+    (m.budget.dollars ? `<div class="tile">budget ${esc(m.budget.phase)}<b>$${m.budget.spent.toFixed(2)} / $${m.budget.dollars}</b><span class="mut">${(m.budget.frac * 100).toFixed(0)}%</span></div>` : "");
+  $("jobs").innerHTML = "<tr><th>id</th><th>state</th><th>owner</th><th>kind</th><th>host</th><th>time</th><th>eta</th><th>$</th><th>rc</th><th>command</th></tr>" +
+    s.jobs.map(j => { const run = j.started ? (j.ended || now) - j.started : null, wait = (j.started || now) - j.created;
+      const eta = j.state === "running" && j.maxtime ? "≤" + dur(Math.max(j.maxtime - run, 0)) : "";
+      return `<tr><td>${j.id}</td><td class="${j.state}">${j.state}</td><td>${esc(j.owner)}</td><td>${esc(j.kind)}</td><td>${esc(j.host || "-")}</td>` +
+        `<td>${j.started ? dur(run) : "<span class=mut>wait " + dur(wait) + "</span>"}</td><td class="mut">${eta}</td><td>${(j.cost || 0).toFixed(3)}</td>` +
+        `<td>${j.rc ?? ""}</td><td class="cmd">${esc(j.repo ? j.repo + "@" + j.sha + " " : "")}${esc(j.cmd)}</td></tr>`; }).join("");
+  $("hosts").innerHTML = "<tr><th>host</th><th>state</th><th>type</th><th>gpu util</th><th>mem</th><th>$/h</th><th>up</th><th>idle</th><th>job</th><th>preempt</th></tr>" +
+    s.hosts.map(h => { const g = h.gpu;
+      return `<tr><td>${esc(h.name)}</td><td class="${h.state}">${h.state}</td><td>${esc(h.type)}${h.ngpu > 1 ? " ×" + h.ngpu : ""}</td>` +
+        `<td>${g ? `<span class="bar" style="width:${g.util * 0.6}px"></span> ${g.util.toFixed(0)}%` : ""}</td>` +
+        `<td>${g ? (g.mem / 1024).toFixed(1) + "/" + (g.memtot / 1024).toFixed(0) + "G" : ""}</td><td>${h.rate ? h.rate.toFixed(3) : ""}</td>` +
+        `<td>${h.kind === "vast" ? ago(h.created, now) : ""}</td><td>${h.state === "idle" ? ago(h.used, now) : ""}</td><td>${h.job ?? ""}</td><td>${h.preempts || ""}</td></tr>`; }).join("") +
+    (s.load ? `<tr><td colspan="10" class="mut">load ${s.load.join(" ")}</td></tr>` : "");
+  $("notes").innerHTML = s.notes.map(n => `<tr><td>${esc(n.agent)}</td><td class="mut">${ago(n.t, now)}</td><td class="cmd">${esc(n.text)}</td></tr>`).join("");
+  $("events").innerHTML = s.events.slice(0, 25).map(e => `<tr><td class="mut">${ago(e.t, now)}</td><td>${e.job ?? ""}</td><td>${esc(e.host || "")}</td><td class="cmd">${esc(e.msg)}</td></tr>`).join("");
+  $("runs").innerHTML = !s.runs.length ? "" : "<tr><th>run</th><th>kind</th><th>host</th><th>step</th><th>loss</th><th></th><th>samples/s</th><th>ckpt</th><th>scores</th><th>last</th></tr>" +
+    s.runs.map(r => { const l = r.last || {};
+      return `<tr><td>${esc(r.run)}</td><td>${esc(r.kind)}</td><td>${esc(r.host)}</td><td>${l.step ?? ""}${l.of ? "/" + l.of : ""}</td>` +
+        `<td>${l.loss ? esc(Object.entries(l.loss).map(([k, v]) => k + " " + (+v).toPrecision(3)).join(" ")) : ""}</td><td>${spark(r.loss)}</td>` +
+        `<td>${l.sps ?? ""}</td><td class="cmd">${esc(r.ckpt || "")}</td><td class="cmd">${r.scores ? esc(JSON.stringify(r.scores)) : ""}</td>` +
+        `<td class="${r.end ? (r.end.event === "error" ? "failed" : "done") : ""}">${r.end ? esc(r.end.event) : ago(r.t, now)}</td></tr>`; }).join("");
+  $("panels").innerHTML = Object.entries(s.panels || {}).map(([k, v]) => `<h2>${esc(k)}</h2><pre>${esc(v)}</pre>`).join("");
+}
+async function tick() {
+  try { const r = await fetch("/api/state", {cache: "no-store"}); render(await r.json()); } catch (e) { $("age").textContent = "(offline)"; }
+  setTimeout(tick, 4000);
+}
+tick();
+</script></body></html>

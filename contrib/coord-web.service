@@ -1,0 +1,8 @@
+[Unit]
+Description=coordinator dashboard (127.0.0.1)
+[Service]
+ExecStart=/usr/bin/env python3 %h/coordinator/coordinator/cli.py web
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target

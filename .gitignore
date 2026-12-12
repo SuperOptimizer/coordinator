@@ -1,0 +1,6 @@
+config.toml
+*.toml.local
+.secret-patterns
+__pycache__/
+*.db
+state/

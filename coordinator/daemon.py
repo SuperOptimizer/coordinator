@@ -1,0 +1,255 @@
+"""The scheduler: every `tick` seconds it reaps finished runners, places queued jobs (priority class, then fair share
+across owners, then age; a host that has the job's build first, then the cheapest), rents for the jobs no host took
+(within the caps), and destroys idle instances. All state is in the database: a restart re-adopts the running jobs by
+their recorded runner pid and its start time, and their exit files."""
+import hashlib, json, os, shlex, subprocess, sys, time
+from coordinator.common import db, ev, pstart, alive, redact
+
+def jobdir(cfg, jid): return os.path.join(cfg["state_dir"], "jobs", str(jid))
+
+def q(x): return shlex.quote(str(x))
+
+def write_runner(cfg, j, h):
+    """jobs/ID/run.sh: the job on host h, run in a session of its own (its pid recorded; cancel signals that group)."""
+    s = json.loads(j["spec"]); jd = jobdir(cfg, j["id"]); out = os.path.join(jd, "out"); os.makedirs(out, exist_ok=True)
+    for n, t in s.get("files", {}).items(): open(os.path.join(out, os.path.basename(n)), "w").write(t)
+    json.dump(s, open(os.path.join(jd, "spec.json"), "w"), indent=1)
+    vars_ = "".join(f"export {k}={q(v)}\n" for k, v in s.get("vars", {}).items() if k.replace("_", "").isalnum())
+    envs = "".join(f"export {k}={q(v)}\n" for k, v in s.get("env", {}).items() if k.replace("_", "").isalnum())
+    arms = s.get("arms") or [s["cmd"]]
+    T = int(s["maxtime"])
+    L = [f"# coordinator job {j['id']} on {h['name']}", "set -u", f"export COORD_JOB={j['id']}", "t0=$(date +%s)",
+         f"exec > {q(jd)}/log 2>&1 < /dev/null"]
+    if h["kind"] == "local":
+        p = cfg["local"][h["name"]]
+        L += [f"cd {q(s.get('cwd') or out)} || exit 1", vars_ + envs]
+        if p.get("lock"): L += [f"exec 9> {q(p['lock'])}", "flock -x 9"]
+        if "gpu" in p: L += [f"export CUDA_VISIBLE_DEVICES={int(p['gpu'])}"]
+        L += ["rc=0"]
+        for k, a in enumerate(arms):
+            if len(arms) > 1: L += [f"echo '=== arm {k}: {' '.join(a)[:200]}'"]
+            L += [f"timeout {T} {' '.join(q(x) for x in a)} || rc=$?"]
+        for f in s.get("fetch", []):   # (the files to bring back: into out/, as from an instance)
+            L += [f"mkdir -p {q(out)}/\"$(dirname {q(f)})\" && cp {q(f)} {q(out)}/{q(f)} || echo 'coord: no {f}'"]
+    else:
+        name = h["name"].split(":", 1)[1]
+        S = os.path.join(cfg["state_dir"], "vast", name, "ssh")
+        repo = cfg["repos"].get(s.get("repo") or "", {})
+        W = f"/root/w/{s.get('repo') or 'job'}-{(s.get('sha') or str(j['id']))[:12]}"
+        R = f"sh {q(S)}"
+        dests = " ".join(q(cfg["secrets"][n]["dest"]) for n in s.get("secrets", []))
+        L += [f"cd {q(out)} || exit 1", "rc=0",
+              # (the secrets leave the instance however the runner ends)
+              f"trap '{R} \"rm -f {dests}\" < /dev/null; exit $rc' EXIT INT TERM" if dests else "",
+              f"echo \"coord: job {j['id']} on {h['name']}\""]
+        for n in s.get("secrets", []):   # (over ssh's stdin into a 600 file: never a command line, env or API body)
+            sc = cfg["secrets"][n]; f = os.path.expanduser(sc["file"])
+            if sc.get("format") == "bearer-header":
+                L += [f"{{ printf 'Authorization: Bearer '; cat {q(f)}; echo; }} | {R} \"umask 077; cat > {sc['dest']}\" || exit 1"]
+            else: L += [f"{R} \"umask 077; cat > {sc['dest']}\" < {q(f)} || exit 1"]
+        pre = vars_.replace("\n", "; ")
+        if s.get("repo"):
+            L += [f"{R} \"mkdir -p /root/w && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
+                  f"git fetch -q --depth 1 {repo['url']} {s['sha']} && git checkout -q FETCH_HEAD && cd / && mv {W}.t {W}; }}\""
+                  " < /dev/null || { echo 'coord: the commit did not fetch (pushed?)'; rc=1; exit 1; }"]
+            setup = repo.get("setup")
+            if setup:
+                L += [f"{R} {q(f'cd {W} && {pre} [ -f .coord-ready ] || {{ ( {setup} ) > /root/w/setup.log 2>&1 && touch .coord-ready; }} || {{ tail -20 /root/w/setup.log; exit 1; }}')}"
+                      " < /dev/null || { echo 'coord: setup failed'; rc=1; exit 1; }"]
+        else: L += [f"{R} 'mkdir -p {W}' < /dev/null"]
+        for n in s.get("files", {}): L += [f"{R} 'cat > {W}/{os.path.basename(n)}' < {q(os.path.basename(n))}"]
+        hpre, hpost = repo.get("pre"), repo.get("post")
+        if hpre: L += [f"{R} {q(f'cd {W} && {pre} {hpre}')} < /dev/null"]
+        cenv = (vars_ + envs).replace("\n", "; ")
+        for k, a in enumerate(arms):
+            if len(arms) > 1: L += [f"echo '=== arm {k}: {' '.join(a)[:200]}'"]
+            cmd = " ".join(q(x) for x in a)
+            L += [f"{R} {q(f'cd {W} && {cenv} timeout {T} {cmd}')} < /dev/null || rc=$?"]
+        for f in s.get("fetch", []):
+            L += [f"mkdir -p \"$(dirname {q(f)})\" && {R} {q(f'cat {W}/{f}')} < /dev/null > {q(f)} || echo 'coord: no {f}'"]
+        if hpost: L += [f"{R} {q(f'cd {W} && {pre} {hpost}')} < /dev/null"]
+    L += [f"echo \"$rc $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit"]
+    open(os.path.join(jd, "run.sh"), "w").write("\n".join(x for x in L if x) + "\n")
+    p = subprocess.Popen(["sh", os.path.join(jd, "run.sh")], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return p.pid
+
+def fits(cfg, s, h):
+    if h["state"] != "idle": return False
+    if s["where"] == "local":
+        return h["kind"] == "local" and s["kind"] in cfg["local"].get(h["name"], {}).get("kinds", [])
+    if h["kind"] != "vast": return False
+    info = json.loads(h["info"] or "{}")
+    if s.get("gpu") and info.get("gpu") not in s["gpu"]: return False
+    if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
+    if float(s.get("vram") or 0) * 1024 > float(info.get("gpu_ram") or 1e9): return False
+    return True
+
+def finish(cfg, c, j, rc, t0, t1, state=None):
+    jd = jobdir(cfg, j["id"]); s = json.loads(j["spec"]); os.makedirs(jd, exist_ok=True)
+    h = c.execute("SELECT * FROM hosts WHERE name=?", (j["host"],)).fetchone()
+    cost = (h["rate"] if h else 0) * max(t1 - t0, 0) / 3600
+    outs = {}
+    for root, _, fs in os.walk(os.path.join(jd, "out")):
+        for f in fs:
+            p = os.path.join(root, f)
+            if os.path.basename(f) in s.get("files", {}): continue
+            outs[os.path.relpath(p, os.path.join(jd, "out"))] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    info = json.loads(h["info"] or "{}") if h else {}
+    rec = {"id": j["id"], "owner": j["owner"], "kind": j["kind"], "repo": s.get("repo"), "sha": s.get("sha"),
+           "vars": s.get("vars"), "env": redact(s.get("env", {})), "host": j["host"], "gpu": info.get("gpu") or (h["type"] if h else None),
+           "machine": info.get("machine"), "driver": info.get("driver"), "rc": rc, "wall": t1 - t0, "cost": cost,
+           "outputs": outs}
+    json.dump(rec, open(os.path.join(jd, "record.json"), "w"), indent=1)
+    st = state or ("done" if rc == 0 else "failed")
+    c.execute("UPDATE jobs SET state=?, rc=?, ended=?, cost=?, record=? WHERE id=?", (st, rc, t1, cost, json.dumps(rec), j["id"]))
+    if h:
+        key = f'{s.get("repo")}@{s.get("sha")}'
+        b = h["builds"] if not s.get("sha") or key in h["builds"].split() else (h["builds"] + " " + key).strip()
+        c.execute("UPDATE hosts SET state=CASE WHEN state='busy' THEN 'idle' ELSE state END, job=NULL, used=?, builds=? WHERE name=?",
+                  (time.time(), b, h["name"]))
+    dd = os.path.join(cfg["state_dir"], "done", j["owner"]); os.makedirs(dd, exist_ok=True)
+    open(os.path.join(dd, str(j["id"])), "w").write(f"{st} {rc} {jd}/out\n")
+    ev(c, f"{st} rc={rc} ${cost:.3f}", j["id"], j["host"])
+
+def reap(cfg, c, vs):
+    for j in c.execute("SELECT * FROM jobs WHERE state IN ('running','cancelling')").fetchall():
+        ef = os.path.join(jobdir(cfg, j["id"]), "exit")
+        h = c.execute("SELECT * FROM hosts WHERE name=?", (j["host"],)).fetchone()
+        lost = h and h["kind"] == "vast" and vs is not None and h["name"].split(":", 1)[1] not in \
+            {n for n, v in vs.items() if v[0] in ("running", "loading")}
+        if os.path.exists(ef) and not (lost and j["state"] == "running"):
+            rc, t0, t1 = (int(x) for x in open(ef).read().split())
+            finish(cfg, c, j, rc, t0, t1, "cancelled" if j["state"] == "cancelling" else None)
+        elif lost or not alive(j["pid"], j["pstart"]):
+            # (the host preempted or gone, or the runner killed: the job goes back to the head of the queue, twice at most)
+            if alive(j["pid"], j["pstart"]):
+                try: os.killpg(j["pid"], 15)
+                except ProcessLookupError: pass
+            if j["tries"] < 2 and j["state"] == "running":
+                c.execute("UPDATE jobs SET state='queued', host=NULL, tries=tries+1, created=created-86400 WHERE id=?", (j["id"],))
+                ev(c, "host lost: requeued" if lost else "runner lost: requeued", j["id"], j["host"])
+            else: finish(cfg, c, j, -1, j["started"] or time.time(), time.time(), "cancelled" if j["state"] == "cancelling" else "failed")
+            if h:
+                if lost: c.execute("UPDATE hosts SET state='lost', job=NULL, preempts=preempts+1 WHERE name=?", (h["name"],))
+                else: c.execute("UPDATE hosts SET state='idle', job=NULL, fails=fails+1 WHERE name=?", (h["name"],))
+
+def place(cfg, c):
+    qd = c.execute("SELECT * FROM jobs WHERE state='queued'").fetchall()
+    if not qd: return []
+    run = {r["owner"]: r["n"] for r in c.execute("SELECT owner, count(*) n FROM jobs WHERE state='running' GROUP BY owner")}
+    done = {r["id"] for r in c.execute("SELECT id FROM jobs WHERE state='done'")}
+    bad = {r["id"] for r in c.execute("SELECT id FROM jobs WHERE state IN ('failed','cancelled')")}
+    K = cfg["kinds"]; want = []
+    for j in qd:   # (a job after one that failed fails too)
+        if any(a in bad for a in json.loads(j["spec"]).get("after", [])):
+            finish(cfg, c, j, -1, time.time(), time.time(), "failed")
+    qd = [j for j in qd if all(a in done for a in json.loads(j["spec"]).get("after", []))]
+    qd.sort(key=lambda j: (K.get(j["kind"], {}).get("prio", 9), run.get(j["owner"], 0), j["created"]))
+    for j in qd:
+        s = json.loads(j["spec"])
+        hosts = [h for h in c.execute("SELECT * FROM hosts").fetchall() if fits(cfg, s, h)]
+        if s["where"] == "local":   # (the slot's kinds in priority order: a slot goes first to the kind listed first)
+            hosts.sort(key=lambda h: cfg["local"][h["name"]]["kinds"].index(s["kind"]))
+        else:
+            key = f'{s.get("repo")}@{s.get("sha")}'
+            hosts.sort(key=lambda h: (key not in h["builds"].split(), h["rate"]))
+        if not hosts:
+            if s["where"] == "vast": want.append((j, s))
+            continue
+        h = hosts[0]
+        pid = write_runner(cfg, j, h)
+        c.execute("UPDATE jobs SET state='running', host=?, started=?, pid=?, pstart=? WHERE id=?",
+                  (h["name"], time.time(), pid, pstart(pid), j["id"]))
+        c.execute("UPDATE hosts SET state='busy', job=?, used=? WHERE name=?", (j["id"], time.time(), h["name"]))
+        ev(c, f"placed on {h['name']}", j["id"], h["name"]); run[j["owner"]] = run.get(j["owner"], 0) + 1
+    return want
+
+def rent_main(cfg, name, want, purpose):   # (the renter process: blocking; the daemon reads create.json and ssh after)
+    from coordinator.vast import Vast
+    try: Vast(cfg).rent(name, want, purpose); return 0
+    except Exception as e: print(f"coord: rent {name}: {e}", file=sys.stderr); return 1
+
+def scale(cfg, c, want, vs):
+    if not cfg["vast"]["enabled"]: return
+    from coordinator.vast import Vast
+    V = cfg["vast"]; now = time.time()
+    vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
+    for h in vh:   # (renters that ended: up, or failed)
+        n = h["name"].split(":", 1)[1]
+        if h["state"] == "renting" and not alive(h["pid"], h["pstart"]):
+            d = os.path.join(cfg["state_dir"], "vast", n)
+            if os.path.exists(os.path.join(d, "ssh")) and os.path.exists(os.path.join(d, "create.json")):
+                info = json.load(open(os.path.join(d, "create.json")))
+                c.execute("UPDATE hosts SET state='idle', rate=?, type=?, used=?, info=? WHERE name=?",
+                          (info.get("rate", 0), info.get("gpu"), now, json.dumps(info), h["name"]))
+                ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h", host=h["name"])
+            else:
+                c.execute("DELETE FROM hosts WHERE name=?", (h["name"],)); ev(c, "rental failed", host=h["name"])
+        elif h["state"] in ("idle", "lost") and (now - (h["used"] or 0) > V["idle_destroy"] or h["fails"] >= 3 or h["state"] == "lost"):
+            Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
+            ev(c, "destroyed: " + ("lost" if h["state"] == "lost" else "failing" if h["fails"] >= 3 else "idle"), host=h["name"])
+    if vs is not None:   # (ours on vast that the database does not know - a crash between rent and record: destroyed)
+        known = {h["name"].split(":", 1)[1] for h in c.execute("SELECT name FROM hosts WHERE kind='vast'")}
+        for n, (st, rate, i) in vs.items():
+            if n not in known and now - (i.get("start_date") or now) > 900:
+                Vast(cfg).destroy(n); ev(c, "destroyed: unknown to the database", host="vast:" + n)
+    vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
+    renting = sum(1 for h in vh if h["state"] == "renting")
+    seen = set()
+    for j, s in want:
+        shape = (tuple(s.get("gpu") or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0))
+        if shape in seen: continue   # (one rental per shape a pass: the next pass sees it renting)
+        if any(h["state"] == "renting" and h["info"] == json.dumps({"want": list(shape)}) for h in vh): continue
+        if len(vh) >= V["max_instances"] or renting >= V["max_renting"]: break
+        seen.add(shape)
+        names = {h["name"] for h in vh}; k = 0
+        while f"vast:q{k}" in names: k += 1
+        name = f"q{k}"
+        kd = cfg["kinds"].get(s["kind"], {})
+        want_ = {"gpu": s.get("gpu"), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile")}
+        os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
+        try: os.remove(os.path.join(cfg["state_dir"], "vast", name, "ssh"))
+        except FileNotFoundError: pass
+        p = subprocess.Popen([sys.executable, "-c", "import sys,json; sys.path.insert(0, sys.argv[1]); "
+                              "from coordinator import config, daemon; "
+                              "sys.exit(daemon.rent_main(config.load(), sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]))",
+                              os.path.dirname(os.path.dirname(os.path.realpath(__file__))), name, json.dumps(want_),
+                              kd.get("purpose", "general")],
+                             start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=open(os.path.join(cfg["state_dir"], "rent", name + ".log"), "a"), stderr=subprocess.STDOUT)
+        c.execute("INSERT INTO hosts(name,kind,type,state,created,pid,pstart,info) VALUES(?,?,?,?,?,?,?,?)",
+                  ("vast:" + name, "vast", "/".join(s.get("gpu") or []) or "any", "renting", now, p.pid, pstart(p.pid),
+                   json.dumps({"want": list(shape)})))
+        ev(c, f"renting for job {j['id']} ({s['kind']})", j["id"], "vast:" + name)
+        renting += 1; vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
+
+def daemon(cfg):
+    c = db(cfg["state_dir"])
+    for n in cfg["local"]:
+        p = cfg["local"][n]
+        c.execute("INSERT OR IGNORE INTO hosts(name,kind,type,state,created,used) VALUES(?,?,?,?,?,?)",
+                  (n, "local", p.get("type") or ("gpu" if "gpu" in p else "cpu"), "idle", time.time(), time.time()))
+    c.execute(f"DELETE FROM hosts WHERE kind='local' AND name NOT IN ({','.join('?' * len(cfg['local'])) or 'NULL'})", tuple(cfg["local"]))
+    print(f"coord daemon {os.getpid()}: state {cfg['state_dir']}, config {cfg['_path']}", flush=True)
+    V = None; last = 0
+    while True:
+        try:
+            while True:   # (the runners' and renters' exits: no zombies)
+                try:
+                    if os.waitpid(-1, os.WNOHANG)[0] == 0: break
+                except ChildProcessError: break
+            vs = None
+            if cfg["vast"]["enabled"] and time.time() - last > 30:   # (vast's view every 30 s: preemptions, strays)
+                from coordinator.vast import Vast
+                V = V or Vast(cfg)
+                try: vs = V.refresh(); last = time.time()
+                except Exception as e: print(f"coord: vast: {e}", flush=True)
+            c.execute("BEGIN IMMEDIATE")
+            reap(cfg, c, vs); want = place(cfg, c); scale(cfg, c, want, vs)
+            c.execute("COMMIT")
+        except Exception as e:
+            try: c.execute("ROLLBACK")
+            except Exception: pass
+            import traceback; traceback.print_exc(); sys.stdout.flush()
+        time.sleep(cfg["tick"])

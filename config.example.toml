@@ -1,0 +1,84 @@
+# coordinator site configuration. Copy to ~/.config/coordinator/config.toml (or point $COORD_CONFIG at it); it is
+# gitignored: hostnames, paths, caps, repositories and secret-file locations live here, never in the repository.
+state_dir = "/var/lib/coordinator"     # the database, jobs/ID/, done/OWNER/ID, vast/
+tick = 5
+
+# kinds of job: priority (lower first), the spend purpose their rentals count against, the traffic profile for host scoring
+[kinds.gate]
+prio = 0
+purpose = "gate"
+profile = "gate"
+[kinds.train]
+prio = 1
+purpose = "train"
+profile = "heavy"
+[kinds.perf]
+prio = 3
+purpose = "perf"
+profile = "bench"
+[kinds.cpu]
+prio = 5
+purpose = "general"
+profile = "light"
+
+# local slots: a GPU (its index, the flock other tools share) or a CPU slot; kinds in the order they are served
+[local.gpu0]
+gpu = 0
+lock = "/tmp/gpu0.lock"
+kinds = ["train", "perf"]
+type = "RTX 5060 Ti"
+[local.cpu0]
+kinds = ["cpu"]
+
+[vast]
+enabled = false
+key_file = "~/.config/coordinator/vast.key"   # the API key (never printed)
+label_prefix = "cq-"
+image = "ghcr.io/OWNER/IMAGE:TAG"             # an image whose entrypoint runs sshd with $PUBLIC_KEY
+max_instances = 3
+max_renting = 2
+idle_destroy = 1200                           # s idle before an instance is destroyed
+deploy_wait = 480                             # s for ssh to come up, else destroyed and the machine left out a day
+interruptible = true
+[vast.filters]
+reliability = 0.95
+net_usd_per_tb = 3.0
+storage_usd_gb_month = 0.30
+gpu_gb = 15.5
+cpus = 8
+ram_gb = 30
+compute_cap = [1200]                          # empty: any
+gpu_names = []                                # e.g. ["RTX 5090", "RTX 5060 Ti"]
+[vast.caps]                                   # $/h per purpose, and in all (the account's every instance counts)
+gate = 1.50
+perf = 2.00
+train = 2.50
+general = 1.00
+total = 2.50
+[vast.budget]
+phase = "setup"
+setup = { dollars = 100, start_credit = 100.0 }
+[vast.profiles]                               # GB in, GB out, hours: scores hosts by the job's cost there
+light = [0.0, 0.0, 1.0]
+gate = [3.0, 1.0, 0.5]
+bench = [0.5, 0.1, 0.5]
+heavy = [48.0, 4.0, 8.0]
+
+# repositories jobs name with -r: fetched at the job's sha into /root/w/NAME-SHA; setup once per sha; pre/post per job.
+# The job's -v variables are exported to all three.
+[repos.example]
+url = "https://github.com/OWNER/REPO"
+setup = "make -j$(nproc)"
+pre = ""
+post = ""
+
+# secrets a job may ask for with -S: the file's content goes over ssh's stdin into dest (mode 600), deleted at the end
+[secrets.hf]
+file = "~/.config/coordinator/hf.token"
+dest = "/root/.hf_hdr"
+format = "bearer-header"                      # or "raw"
+
+[web]
+port = 8765
+runs = []                                     # globs of JSON-lines run feeds (docs/design.md: Run feeds)
+[web.panels]                                  # NAME = "shell command" shown as text, refreshed every 30 s

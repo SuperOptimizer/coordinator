@@ -1,0 +1,3 @@
+#!/bin/sh
+# the commit message and author scanned too (site patterns: hostnames, the owner's e-mail)
+exec python3 "$(git rev-parse --show-toplevel)/tools/secretscan.py" "$1"

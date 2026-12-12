@@ -1,0 +1,221 @@
+"""The vast.ai pool: search offers by the job's cost on each host, rent (interruptible first), wait for ssh, destroy,
+and keep the spend within the per-purpose caps and the budget. The API key is read from the configured file and never
+printed. Instance state: STATE/vast/NAME/{ssh,create.json}."""
+import json, os, sys, time, urllib.request, urllib.error
+
+API = "https://console.vast.ai/api/v0/"
+
+class Vast:
+    def __init__(self, cfg):
+        self.c = cfg["vast"]; self.cfg = cfg
+        self.dir = os.path.join(cfg["state_dir"], "vast"); os.makedirs(self.dir, exist_ok=True)
+        self._key = None
+
+    def key(self):
+        if self._key is None:
+            with open(os.path.expanduser(self.c["key_file"])) as f: self._key = f.read().strip()
+        return self._key
+
+    def call(self, method, path, body=None):
+        req = urllib.request.Request(API + path, data=None if body is None else json.dumps(body).encode(), method=method,
+                                     headers={"Authorization": "Bearer " + self.key(), "Content-Type": "application/json"})
+        for t in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r: return json.load(r)
+            except urllib.error.HTTPError as e:
+                msg = e.read().decode(errors="replace")[:300]
+                if e.code in (429, 500, 502, 503, 504) and t < 3: time.sleep(5 * (t + 1)); continue
+                raise RuntimeError(f"vast: {method} {path.split('?')[0]}: HTTP {e.code}: {msg}")
+            except (urllib.error.URLError, TimeoutError) as e:
+                if t < 3: time.sleep(5 * (t + 1)); continue
+                raise RuntimeError(f"vast: {method} {path.split('?')[0]}: {e}")
+
+    # ---- offers
+    def search(self, want, bid=True, n=400):
+        """want: {"gpu": [names], "ngpu": N, "vram": GB, "profile": NAME}. Offers passing the filters, by job cost."""
+        f = self.c["filters"]; d = self.c["disk_gb"]
+        q = {"rentable": {"eq": True}, "rented": {"eq": False}, "num_gpus": {"eq": int(want.get("ngpu") or 1)},
+             "reliability2": {"gte": f["reliability"]},
+             "inet_down_cost": {"lte": f["net_usd_per_tb"] / 1000}, "inet_up_cost": {"lte": f["net_usd_per_tb"] / 1000},
+             "gpu_ram": {"gte": max(f["gpu_gb"], float(want.get("vram") or 0)) * 1024},
+             "cpu_cores_effective": {"gte": f["cpus"]}, "cpu_ram": {"gte": f["ram_gb"] * 1024},
+             "disk_space": {"gte": d}, "cuda_max_good": {"gte": f["cuda"]}, "type": "bid" if bid else "on-demand",
+             "order": [["dph_total", "asc"]], "limit": n}
+        if f["verified"]: q["verified"] = {"eq": True}
+        if f["compute_cap"]: q["compute_cap"] = {"in": f["compute_cap"]}
+        names = want.get("gpu") or f["gpu_names"]
+        if names: q["gpu_name"] = {"in": names}
+        gi, go, hrs = self.c["profiles"].get(want.get("profile") or "light", [0, 0, 1])
+        out = []
+        for o in self.call("POST", "bundles/", q).get("offers", []):
+            if (o.get("storage_cost") or 0) > f["storage_usd_gb_month"]: continue
+            stor = (o.get("storage_cost") or 0) * d / 730
+            if bid:
+                mb = o.get("min_bid") or o.get("dph_base") or o["dph_total"]
+                o["_price"] = round(mb * self.c["bid_margin"] + 0.001, 4); o["_rate"] = o["_price"] + stor
+            else:
+                o["_price"] = None; o["_rate"] = o["dph_total"]
+            down = max(o.get("inet_down") or 1, 1)
+            if gi >= 5 and down < f["min_down_mbps_for_big"]: continue
+            # (what the job costs here: the rate over its hours and its download time, plus its GB in and out)
+            o["_score"] = o["_rate"] * (hrs + gi * 8000 / down / 3600) + gi * (o.get("inet_down_cost") or 0) \
+                + go * (o.get("inet_up_cost") or 0)
+            out.append(o)
+        out.sort(key=lambda o: o["_score"])
+        return out
+
+    # ---- instances
+    def instances(self, all_labels=False):
+        p = self.c["label_prefix"]
+        return [i for i in self.call("GET", "instances/?owner=me").get("instances", [])
+                if all_labels or (i.get("label") or "").startswith(p)]
+
+    def find(self, name):
+        return next((i for i in self.instances() if i.get("label") == self.c["label_prefix"] + name), None)
+
+    def sshline(self, i):
+        p = (i.get("ports") or {}).get("22/tcp"); ip = (i.get("public_ipaddr") or "").strip()
+        if not p or not ip: return None
+        port = p[0].get("HostPort") if isinstance(p, list) else p
+        k = os.path.expanduser(self.c["ssh_key"])
+        return (f'ssh -p {port} -i {k} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR '
+                f'-o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 root@{ip} "$@"')
+
+    def state(self, i):
+        st = (i.get("actual_status") or i.get("cur_state") or "?").lower()
+        return "preempted" if i.get("is_bid") and st not in ("running", "loading", "created") else st
+
+    def refresh(self):
+        """every instance of ours: {name: (state, rate, instance)}; writes each running one's ssh line."""
+        out = {}
+        for i in self.instances():
+            n = i["label"][len(self.c["label_prefix"]):]; d = os.path.join(self.dir, n); os.makedirs(d, exist_ok=True)
+            s = self.sshline(i)
+            if s and i.get("actual_status") == "running": open(os.path.join(d, "ssh"), "w").write(s + "\n")
+            out[n] = (self.state(i), i.get("dph_total") or 0, i)
+        return out
+
+    def blacklist(self):
+        try: ls = open(os.path.join(self.dir, "blacklist")).read().split("\n")
+        except FileNotFoundError: return set()
+        now = time.time(); days = self.c["blacklist_days"]
+        return {int(l.split()[1]) for l in ls if len(l.split()) == 2 and l.split()[1].isdigit()
+                and now - int(l.split()[0]) < days * 86400}
+
+    def ban(self, machine):
+        open(os.path.join(self.dir, "blacklist"), "a").write(f"{int(time.time())} {machine}\n")
+
+    def rent(self, name, want, purpose):
+        """the cheapest offer for want, within the caps; waits for ssh (deploy_wait s, else destroyed and the machine
+        left out for blacklist_days). Returns create.json's dict, or raises."""
+        if self.find(name): raise RuntimeError(f"vast: {name} exists already")
+        d = os.path.join(self.dir, name); os.makedirs(d, exist_ok=True)
+        pk = open(os.path.expanduser(self.c["ssh_key"]) + ".pub").read().strip()
+        bid = self.c["interruptible"] and not want.get("ondemand")
+        mine = {i.get("machine_id") for i in self.instances(all_labels=True)} | self.blacklist()
+        tried = 0
+        for o in self.search(want, bid):
+            if o.get("machine_id") in mine: continue
+            tried += 1
+            if tried > 4: break
+            ok, msg = self.spend(o["_rate"], purpose, name)
+            if not ok: raise RuntimeError(msg)
+            body = {"client_id": "me", "image": self.c["image"], "disk": self.c["disk_gb"], "label": self.c["label_prefix"] + name,
+                    "runtype": "args", "env": {"PUBLIC_KEY": pk, "-p 22:22": "1"}}
+            if bid: body["price"] = o["_price"]
+            r = self.call("PUT", f"asks/{o['id']}/", body)
+            if not r.get("success") or not r.get("new_contract"):
+                if r.get("new_contract"): self.call("DELETE", f"instances/{r['new_contract']}/")   # (never left behind)
+                print(f"vast: offer {o['id']} refused", file=sys.stderr); continue
+            info = {"id": r["new_contract"], "offer": o["id"], "rate": o["_rate"], "bid": bid, "t": int(time.time()),
+                    "gpu": o.get("gpu_name"), "num_gpus": o.get("num_gpus"), "gpu_ram": o.get("gpu_ram"),
+                    "pcie_bw": o.get("pcie_bw"), "gpu_lanes": o.get("gpu_lanes"), "machine": o.get("machine_id"),
+                    "driver": o.get("driver_version"), "inet_down": o.get("inet_down"), "inet_up": o.get("inet_up")}
+            json.dump(info, open(os.path.join(d, "create.json"), "w"))
+            print(f"vast: {name} = instance {info['id']}: {o.get('gpu_name')} x{o.get('num_gpus')} ${o['_rate']:.3f}/h", file=sys.stderr)
+            if self.wait_ssh(name, info["id"], self.c["deploy_wait"]): return info
+            print(f"vast: {name} not up in {self.c['deploy_wait']} s: destroyed, machine left out", file=sys.stderr)
+            self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id"))
+        raise RuntimeError("vast: no offer came up" if tried else "vast: no offer passes the filters")
+
+    def wait_ssh(self, name, iid, secs):
+        t0 = time.time(); f = os.path.join(self.dir, name, "ssh")
+        while time.time() - t0 < secs:
+            self.refresh()
+            if os.path.exists(f) and os.system(f"sh {f} 'echo up' 2>/dev/null | grep -q up") == 0: return True
+            i = next((x for x in self.instances() if x["id"] == iid), None)
+            if i is None and time.time() - t0 > 90: return False
+            if i and (i.get("status_msg") or "").lower().startswith("error"): return False
+            time.sleep(15)
+        return False
+
+    def destroy(self, name):
+        i = self.find(name)
+        try: os.remove(os.path.join(self.dir, name, "ssh"))
+        except FileNotFoundError: pass
+        if i: self.call("DELETE", f"instances/{i['id']}/")
+        return bool(i)
+
+    # ---- money
+    def credit(self):
+        return self.call("GET", "users/current/").get("credit", 0)
+
+    def budget(self, credit):
+        b = self.c["budget"]; ph = b.get("phase")
+        if not ph or ph not in b: return (ph, 0.0, 0.0, 0.0)
+        dollars, start = b[ph]["dollars"], b[ph]["start_credit"]
+        spent = max(start - credit, 0.0); fr = spent / dollars if dollars else 0.0
+        wl = os.path.join(self.dir, "budget.warned")
+        try: done = set(open(wl).read().split())
+        except FileNotFoundError: done = set()
+        for lv in (50, 75, 90, 100):
+            k = f"{ph}:{lv}"
+            if fr * 100 >= lv and k not in done:
+                msg = (f"{time.strftime('%m-%d %H:%M')} budget WARNING: {ph} at {fr * 100:.0f} % (${spent:.2f} of ${dollars:.0f})"
+                       + (": non-gate rentals paused" if lv == 100 else ""))
+                open(os.path.join(self.dir, "budget.log"), "a").write(msg + "\n"); open(wl, "a").write(k + "\n")
+        return (ph, spent, dollars, fr)
+
+    def spend(self, rate, purpose, name):
+        """may an instance of RATE $/h for PURPOSE start? The live rate of every instance on the account (any label: other
+        tools' too) counts against the total; ours by purpose (create.json) against the purpose's cap; approvals of the
+        last 5 min count as live (two rentals at once must not both fit)."""
+        import fcntl
+        lk = open(os.path.join(self.dir, "spend.lock"), "w"); fcntl.flock(lk, fcntl.LOCK_EX)
+        ins = self.instances(all_labels=True); live = {}; total = 0.0
+        for i in ins:
+            total += i.get("dph_total") or 0
+            lb = i.get("label") or ""
+            if lb.startswith(self.c["label_prefix"]):
+                p = self.purpose_of(lb[len(self.c["label_prefix"]):]); live[p] = live.get(p, 0) + (i.get("dph_total") or 0)
+        L = os.path.join(self.dir, "spend.ledger"); now = int(time.time()); keep = []
+        labels = {i.get("label") for i in ins}
+        for ln in (open(L).read().splitlines() if os.path.exists(L) else []):
+            p = ln.split()
+            if len(p) >= 4 and int(p[0]) > now - 300 and self.c["label_prefix"] + p[3] not in labels: keep.append(ln)
+        pend = {}
+        for l in keep: p = l.split(); pend[p[2]] = pend.get(p[2], 0) + float(p[1])
+        caps = self.c["caps"]; credit = self.credit(); ph, sp, bd, bfr = self.budget(credit)
+        cap = caps.get(purpose, caps.get("general", caps["total"]))
+        ok = live.get(purpose, 0) + pend.get(purpose, 0) + rate <= cap and total + sum(pend.values()) + rate <= caps["total"] \
+            and credit > 5 and (bfr < 1.0 or purpose == "gate")
+        if ok: keep.append(f"{now} {rate} {purpose} {name}")
+        open(L, "w").write("".join(l + "\n" for l in keep))
+        if ok: open(os.path.join(self.dir, name + ".purpose"), "w").write(purpose)
+        return ok, ("" if ok else f"spend: {purpose} +${rate:.3f}/h passes its cap ${cap:.2f}, the total ${caps['total']:.2f}, "
+                    f"the credit, or the {ph} budget")
+
+    def purpose_of(self, name):
+        try: return open(os.path.join(self.dir, name + ".purpose")).read().strip()
+        except FileNotFoundError: return "general"
+
+    def money(self):
+        credit = self.credit(); ins = self.instances(all_labels=True)
+        ph, sp, bd, fr = self.budget(credit)
+        by = {}
+        for i in ins:
+            lb = i.get("label") or ""
+            p = self.purpose_of(lb[len(self.c["label_prefix"]):]) if lb.startswith(self.c["label_prefix"]) else "other"
+            by[p] = by.get(p, 0) + (i.get("dph_total") or 0)
+        return {"credit": credit, "burn": sum(by.values()), "by_purpose": by, "caps": self.c["caps"],
+                "budget": {"phase": ph, "spent": sp, "dollars": bd, "frac": fr}}

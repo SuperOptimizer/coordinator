@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""coord: one queue for every agent's jobs across local GPU slots and rented instances (docs/design.md).
+
+  coord submit [options] -- CMD...      queue a job; prints its id at once
+      -k KIND      job kind (config [kinds]: gate, train, service, perf, tune, cpu by default)
+      -o OWNER     the submitting agent (default $COORD_OWNER, else $USER)
+      -w WHERE     local | vast | any (default any: a local slot that takes the kind, else vast)
+      -r REPO      a repository of the config's [repos], checked out at -s SHA on the instance and set up there
+      -s SHA       the commit (pushed: the instance fetches it)
+      -v K=V       a variable for the repo's setup/pre/post hooks and the command (e.g. -v MCC=abc1234)
+      -e K=V       an environment variable for the command
+      -g GPU,...   acceptable GPU names (vast's gpu_name, e.g. "RTX 5090")   -n N   GPUs (one box)   -M GB   min VRAM
+      -t SECS      max run time (default 1800)        -d KEY   dedupe key     -a ID   after job ID (repeatable)
+      -f FILE      a small file (<= 64 KB) shipped into the checkout         -F PATH  a file to fetch back (repeatable)
+      -S SECRET    a configured secret put on the instance for the job (ssh stdin, mode 600, deleted after)
+      -A           every further `--` group is one arm of an A/B: arms run in turn on one host
+      --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
+  coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools
+  coord note AGENT TEXT               an agent's status line (the dashboard's agents panel)
+  coord daemon                        the scheduler (one per site; systemd --user)
+  coord web                           the read-only dashboard on 127.0.0.1 (config [web] port)
+"""
+import json, os, shlex, signal, sqlite3, subprocess, sys, time, hashlib
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from coordinator import config as cfgmod
+
+CFG = cfgmod.load()
+D = CFG["state_dir"]
+from coordinator.common import db, ev, pstart, alive, redact
+
+def me(): return os.environ.get("COORD_OWNER") or os.environ.get("USER", "?")
+def kinds(): return CFG["kinds"]
+
+# ------------------------------------------------------------------ CLI
+def submit(a):
+    spec = {"kind": "perf", "owner": me(), "where": "any", "maxtime": 1800, "gpu": [], "ngpu": 1, "vram": 0,
+            "files": {}, "fetch": [], "secrets": [], "after": [], "env": {}, "vars": {}, "arms": []}
+    wait = False; i = 0; armed = False
+    while i < len(a):
+        x = a[i]
+        if x == "--":
+            rest = a[i + 1:]
+            if armed:   # (arms: -- A... -- B...)
+                arm = []
+                for w in rest + ["--"]:
+                    if w == "--":
+                        if arm: spec["arms"].append(arm)
+                        arm = []
+                    else: arm.append(w)
+            else: spec["cmd"] = rest
+            break
+        if x == "--json":
+            spec.update(json.loads(sys.stdin.read() if a[i + 1] == "-" else open(a[i + 1]).read())); i += 2; continue
+        if x == "--wait": wait = True; i += 1; continue
+        if x == "-A": armed = True; i += 1; continue
+        v = a[i + 1]
+        k = {"-k": "kind", "-o": "owner", "-w": "where", "-t": "maxtime", "-s": "sha", "-d": "dedupe", "-r": "repo",
+             "-n": "ngpu", "-M": "vram", "-C": "cwd"}.get(x)
+        if k: spec[k] = int(v) if k in ("maxtime", "ngpu") else float(v) if k == "vram" else v
+        elif x == "-g": spec["gpu"] = v.split(",")
+        elif x == "-a": spec["after"].append(int(v))
+        elif x == "-F": spec["fetch"].append(v)
+        elif x == "-S": spec["secrets"].append(v)
+        elif x in ("-e", "-v"): kk, vv = v.split("=", 1); spec["env" if x == "-e" else "vars"][kk] = vv
+        elif x == "-f":
+            if os.path.getsize(v) > 65536: sys.exit(f"coord: {v} is over 64 KB: put data on a fetchable URL")
+            spec["files"][os.path.basename(v)] = open(v).read()
+        else: sys.exit(f"coord: unknown option {x}")
+        i += 2
+    if spec["arms"]: spec["cmd"] = spec["arms"][0]
+    if not spec.get("cmd"): sys.exit("coord submit: no command (-- CMD...)")
+    if spec["kind"] not in kinds(): sys.exit(f"coord: kind is one of {' '.join(kinds())}")
+    local_ok = any(spec["kind"] in p.get("kinds", []) for p in CFG["local"].values())
+    if spec["where"] == "any": spec["where"] = "local" if local_ok else "vast"
+    if spec["where"] == "local":
+        if not local_ok: sys.exit(f"coord: no local slot takes kind {spec['kind']}: -w vast")
+        spec.setdefault("cwd", os.getcwd())
+    elif spec["where"] == "vast":
+        if not CFG["vast"]["enabled"]: sys.exit("coord: vast is not enabled in the config")
+        if spec.get("repo") and spec["repo"] not in CFG["repos"]: sys.exit(f"coord: repo {spec['repo']} is not configured")
+        if spec.get("repo") and not spec.get("sha"): sys.exit("coord: a repo job needs -s SHA")
+    for s in spec["secrets"]:
+        if s not in CFG["secrets"]: sys.exit(f"coord: secret {s} is not configured")
+    c = db(); c.execute("BEGIN IMMEDIATE")
+    if spec.get("dedupe"):
+        r = c.execute("SELECT id FROM jobs WHERE dedupe=? AND (state IN ('queued','running') OR (state='done' AND ended>?))",
+                      (spec["dedupe"], time.time() - 86400)).fetchone()
+        if r:
+            c.execute("COMMIT"); print(r["id"]); return waitjobs([r["id"]], logs=True) if wait else 0
+    jid = c.execute("INSERT INTO jobs(owner,kind,spec,state,created,dedupe) VALUES(?,?,?,?,?,?)",
+                    (spec["owner"], spec["kind"], json.dumps(spec), "queued", time.time(), spec.get("dedupe"))).lastrowid
+    ev(c, "submitted", jid); c.execute("COMMIT")
+    print(jid, flush=True)
+    return waitjobs([jid], logs=True) if wait else 0
+
+def row(r):
+    s = json.loads(r["spec"]); t = max((r["ended"] or time.time()) - (r["started"] or r["created"]), 0)
+    return (f'{r["id"]:>5} {r["state"]:<9} {r["owner"]:<12} {r["kind"]:<6} {r["host"] or "-":<10} {t / 60:6.1f}m '
+            f'${r["cost"] or 0:.3f} rc={r["rc"] if r["rc"] is not None else "-"}  {" ".join(s["cmd"])[:70]}')
+
+def ls(a):
+    c = db(); now = time.time()
+    for r in c.execute("SELECT * FROM jobs ORDER BY id"):
+        if "--all" not in a and r["state"] not in ("queued", "running", "cancelling") and (r["ended"] or 0) < now - 3600: continue
+        if "--mine" in a and r["owner"] != me(): continue
+        print(row(r))
+    return 0
+
+def status(a):
+    r = db().execute("SELECT * FROM jobs WHERE id=?", (int(a[0]),)).fetchone()
+    if not r: sys.exit("coord: no such job")
+    print(row(r))
+    if r["record"]: print(json.dumps(json.loads(r["record"]), indent=1))
+    return 0
+
+def waitjobs(ids, logs=False):
+    c = db(); rc = 0
+    for jid in ids:
+        lf = os.path.join(D, "jobs", str(jid), "log"); off = 0
+        while True:
+            r = c.execute("SELECT state, rc FROM jobs WHERE id=?", (jid,)).fetchone()
+            if not r: sys.exit(f"coord: no job {jid}")
+            if logs and os.path.exists(lf):
+                with open(lf, "rb") as f:
+                    f.seek(off); b = f.read(); off += len(b); sys.stdout.write(b.decode(errors="replace")); sys.stdout.flush()
+            if r["state"] not in ("queued", "running", "cancelling"): break
+            time.sleep(2)
+        if r["state"] != "done" or r["rc"]: rc = r["rc"] if r["rc"] not in (None, 0) else 1
+        print(f"coord: job {jid} {r['state']} rc={r['rc']}", file=sys.stderr)
+    return rc
+
+def logs(a):
+    if "-f" in a: return waitjobs([int(a[0])], logs=True)
+    lf = os.path.join(D, "jobs", a[0], "log")
+    sys.stdout.write(open(lf, errors="replace").read() if os.path.exists(lf) else ""); return 0
+
+def fetch(a):
+    src = os.path.join(D, "jobs", a[0]); dst = a[1] if len(a) > 1 else f"coord-{a[0]}"
+    os.makedirs(dst, exist_ok=True)
+    subprocess.run(["cp", "-r"] + [os.path.join(src, f) for f in ("out", "log", "record.json") if os.path.exists(os.path.join(src, f))] + [dst])
+    print(dst); return 0
+
+def cancel(a):
+    c = db(); c.execute("BEGIN IMMEDIATE")
+    r = c.execute("SELECT * FROM jobs WHERE id=?", (int(a[0]),)).fetchone()
+    if not r: c.execute("ROLLBACK"); sys.exit("coord: no such job")
+    if r["owner"] != me() and os.environ.get("COORD_ADMIN") != "1": c.execute("ROLLBACK"); sys.exit(f"coord: job {a[0]} is {r['owner']}'s")
+    if r["state"] == "queued": c.execute("UPDATE jobs SET state='cancelled', ended=? WHERE id=?", (time.time(), r["id"]))
+    elif r["state"] == "running":
+        if alive(r["pid"], r["pstart"]): os.killpg(r["pid"], signal.SIGTERM)   # (the runner's own session, recorded)
+        c.execute("UPDATE jobs SET state='cancelling' WHERE id=?", (r["id"],))
+    ev(c, "cancelled by " + me(), r["id"]); c.execute("COMMIT"); return 0
+
+def pools(a):
+    c = db(); now = time.time()
+    for h in c.execute("SELECT * FROM hosts ORDER BY name"):
+        print(f'{h["name"]:<10} {h["state"]:<9} {h["type"] or "-":<16} ${h["rate"]:.3f}/h job={h["job"] or "-":<5} '
+              f'idle {(now - (h["used"] or now)) / 60:.0f}m fails {h["fails"]} preempts {h["preempts"]}')
+    q = c.execute("SELECT kind, count(*) n FROM jobs WHERE state='queued' GROUP BY kind").fetchall()
+    print("queued: " + (", ".join(f'{r["kind"]} {r["n"]}' for r in q) or "none"))
+    if CFG["vast"]["enabled"]:
+        from coordinator.vast import Vast
+        m = Vast(CFG).money()
+        print(f'vast: credit ${m["credit"]:.2f}, burn ${m["burn"]:.3f}/h ' +
+              " ".join(f'{k} ${v:.3f}' for k, v in m["by_purpose"].items()) +
+              (f'; budget {m["budget"]["phase"]} ${m["budget"]["spent"]:.2f} of ${m["budget"]["dollars"]:.0f}' if m["budget"]["dollars"] else ""))
+    return 0
+
+def note(a):
+    db().execute("INSERT OR REPLACE INTO notes VALUES(?,?,?)", (a[0], time.time(), " ".join(a[1:])[:500])); return 0
+
+# ------------------------------------------------------------------ the scheduler
+from coordinator.daemon import daemon   # noqa: E402
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0 if a else 2
+    if a[0] == "web":
+        from coordinator import web; return web.serve(CFG)
+    f = {"submit": submit, "ls": ls, "status": status, "wait": lambda x: waitjobs([int(i) for i in x]), "logs": logs,
+         "fetch": fetch, "cancel": cancel, "pools": pools, "note": note, "daemon": lambda x: daemon(CFG)}.get(a[0])
+    if not f: print(__doc__); return 2
+    return f(a[1:])
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]) or 0)
