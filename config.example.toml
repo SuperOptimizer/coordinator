@@ -72,6 +72,8 @@ setup = "make -j$(nproc)"
 pre = ""
 post = ""
 env = { CACHE_DIR = "/root/cache" }           # exported for the command (shell words: may use the job's -v variables)
+local_setup = "make -j8"                      # the same for a job on a local slot (its checkout under state_dir/w)
+local_env = { CACHE_DIR = "/var/cache/x" }
 
 # secrets a job may ask for with -S: the file's content goes over ssh's stdin into dest (mode 600), deleted at the end
 [secrets.hf]

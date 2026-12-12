@@ -39,6 +39,9 @@ def write_runner(cfg, j, h):
             if "gpu" in p: L += [f"export CUDA_VISIBLE_DEVICES={int(p['gpu'])}"]
             W = os.path.join(cfg["state_dir"], "w", f"{s.get('repo')}-{s['sha'][:12]}")
             R = "sh -c"; s = dict(s, secrets=[])   # (a local job reads the site's files itself)
+            # (the repo's local_setup / local_pre / local_post / local_env here: the instance ones assume an image's paths)
+            repo = {"url": repo.get("url"), "setup": repo.get("local_setup", ""), "pre": repo.get("local_pre", ""),
+                    "post": repo.get("local_post", ""), "env": repo.get("local_env", {})}
             L += [f"mkdir -p {q(os.path.dirname(W))}", f"exec 8> {q(W)}.lock", "flock -x 8"]   # (one setup at a time)
         else:
             name = h["name"].split(":", 1)[1]
