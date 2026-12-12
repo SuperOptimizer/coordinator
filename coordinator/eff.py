@@ -33,7 +33,7 @@ def fetch_charges(cfg, c, days=2, now=None):
     f = {"day": {"gte": int(day_start(now) - (days - 1) * 86400), "lte": int(now)}}
     for _ in range(20):
         q = {"select_filters": J.dumps(f)}
-        if tok: q["next_token"] = tok
+        if tok: q["after_token"] = tok   # (the reply's next_token goes back as after_token)
         r = v.call("GET", "charges/?" + U.urlencode(q))
         for x in r.get("results") or []:
             if x.get("type") != "instance": continue
