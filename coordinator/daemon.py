@@ -19,7 +19,10 @@ def write_runner(cfg, j, h):
     arms = s.get("arms") or [s["cmd"]]
     T = int(s["maxtime"])
     L = [f"# coordinator job {j['id']} on {h['name']}", "set -u", f"export COORD_JOB={j['id']}", "t0=$(date +%s)",
-         f"exec > {q(jd)}/log 2>&1 < /dev/null"]
+         f"exec > {q(jd)}/log 2>&1 < /dev/null",
+         # (any way out writes the exit file: an early exit - a fetch or a setup failing - left none, and the job was
+         # taken for a lost runner and placed on the same host again)
+         f"trap '[ -f {q(jd)}/exit ] || {{ echo \"${{rc:-1}} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; }}' EXIT"]
     if h["kind"] == "local":   # (a slot's share of a machine others use: [local.X] nice and cpu_quota ("400%"); a systemd
         # scope where there is one - systemd-run --scope execs in place, so the recorded pid stays the runner's)
         p = cfg["local"][h["name"]]
@@ -169,6 +172,14 @@ def reap(cfg, c, vs):
             {n for n, v in vs.items() if v[0] in ("running", "loading")}
         if os.path.exists(ef) and not (lost and j["state"] == "running"):
             rc, t0, t1 = (int(x) for x in open(ef).read().split())
+            if rc == 255 and h and h["kind"] == "vast" and j["state"] == "running" and j["tries"] < 2:
+                # (ssh's own failure - the instance refused or dropped the connection: the host's fault, not the job's;
+                # requeued, the host taken as lost and destroyed)
+                os.remove(ef)
+                hi = json.loads(h["info"] or "{}"); hi.update(lost="ssh", lost_t=time.time(), lost_job=j["id"])
+                c.execute("UPDATE jobs SET state='queued', host=NULL, tries=tries+1, created=created-86400 WHERE id=?", (j["id"],))
+                c.execute("UPDATE hosts SET state='lost', job=NULL, preempts=preempts+1, info=? WHERE name=?", (json.dumps(hi), h["name"]))
+                ev(c, f"LOST mid-job: ssh failed (job {j['id']})", j["id"], h["name"]); continue
             if rc == UNHEALTHY and h and j["state"] == "running":
                 try: why = [l for l in open(os.path.join(jobdir(cfg, j["id"]), "preflight")).read().splitlines() if "refused" in l][-1]
                 except Exception: why = "preflight refused"
@@ -262,7 +273,7 @@ def scale(cfg, c, want, vs):
             hi = json.loads(h["info"] or "{}")
             if hi.get("health") and hi.get("machine"):   # (its preflight refused: that machine is not rented again)
                 Vast(cfg).ban(hi["machine"]); ev(c, f"blacklisted machine {hi['machine']}: unhealthy", host=h["name"])
-            elif hi.get("lost") in ("offline", "gone") and hi.get("machine"):   # (dropped mid-job: left out as a slow start is)
+            elif hi.get("lost") in ("offline", "gone", "ssh") and hi.get("machine"):   # (dropped mid-job: left out as a slow start is)
                 Vast(cfg).ban(hi["machine"], hours=V.get("slow_ban_hours", 2)); ev(c, f"left out machine {hi['machine']} {V.get('slow_ban_hours', 2)} h: {hi['lost']} mid-job", host=h["name"])
             Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             ev(c, "destroyed: " + ("lost" if h["state"] == "lost" else "failing" if h["fails"] >= 3 else "idle"), host=h["name"])
