@@ -46,10 +46,12 @@ class H(http.server.BaseHTTPRequestHandler):
             ps = urllib.parse.parse_qs(b.decode()).get("paths", []); log.write(f"info {ps}\n")
             return self.reply(200, json.dumps([{"path": x, "type": "file"} for x in ps if x in tree]).encode())
         if p.endswith(".git/info/lfs/objects/batch"):
-            o = json.loads(b)["objects"][0]; have = os.path.exists(f"{D}/obj/{o['oid']}")
-            a = {} if have else {"actions": {"upload": {"href": f"http://127.0.0.1:{P}/upload/{o['oid']}"}}}
-            log.write(f"batch {o['oid']} {'have' if have else 'new'}\n"); log.flush()
-            return self.reply(200, json.dumps({"objects": [dict(o, **a)]}).encode())
+            out = []; log.write("lfsbatch\n")
+            for o in json.loads(b)["objects"]:
+                have = os.path.exists(f"{D}/obj/{o['oid']}")
+                a = {} if have else {"actions": {"upload": {"href": f"http://127.0.0.1:{P}/upload/{o['oid']}"}}}
+                log.write(f"batch {o['oid']} {'have' if have else 'new'}\n"); out.append(dict(o, **a))
+            log.flush(); return self.reply(200, json.dumps({"objects": out}).encode())
         if p.endswith("/commit/main"):
             if os.path.exists(D + "/rate429"):
                 return self.reply(429, b'{"error":"You have exceeded the rate limit for repository commit creation (128 per hour)."}')
@@ -85,10 +87,12 @@ export COORD_CACHE_DIR=$T/m1
 head -c 200000 /dev/urandom > "$T/big"
 b1=$($C put "$T/big") && b2=$(echo small | $C put -) || fail "remote put"
 [ "$(grep -c '^commit' "$T/hf/log" 2>/dev/null)" = 0 ] || fail "a blob put committed by itself"
+[ ! -s "$T/hf/log" ] || fail "a blob put called HF: $(cat "$T/hf/log")"
 $C put "$T/big" > /dev/null || fail "second put"
 echo "$k2 1" | $C put --key "$k2" - || fail "remote put --key"
 [ "$(grep -c '^commit' "$T/hf/log")" = 1 ] || fail "not one commit for the build: $(grep commit "$T/hf/log")"
 [ "$(grep -c '^put' "$T/hf/log")" = 2 ] || fail "LFS uploads: $(grep -c '^put' "$T/hf/log") (want 2: the two blobs; a record is a file of the commit)"
+[ "$(grep -c '^info' "$T/hf/log")" = 1 ] && [ "$(grep -c '^lfsbatch' "$T/hf/log")" = 1 ] || fail "the build's HF API calls: $(grep -c '^info' "$T/hf/log") paths-info, $(grep -c '^lfsbatch' "$T/hf/log") LFS batch (want 1 each)"
 # (COORD_CACHE_DEFER: records staged, no commit until the build's flush, then one)
 k3=$(printf 'c%.0s' $(seq 64)) k4=$(printf 'd%.0s' $(seq 64))
 echo d | $C put - > /dev/null; echo r3 | COORD_CACHE_DEFER=1 $C put --key "$k3" - && echo r4 | COORD_CACHE_DEFER=1 $C put --key "$k4" - || fail "deferred put --key"

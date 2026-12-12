@@ -59,6 +59,47 @@ lfsput() {
     fi
     echo "$oid $sz"
 }
+# (a chunk's staged blobs ("PATH @b SHA") up, in 2 API calls: paths-info for which the repo lacks (those it has are
+# dropped: already in its tree), one LFS batch for them all; then each PUT to storage and, where asked, a verify. The
+# chunk's lines rewritten "PATH OID SIZE" for the commit. Returns 9 on HF's rate limit, 1 on another failure (the blob
+# lines it did not send are left "@b", and kept pending by the caller's failure path))
+blobs() {
+    grep ' @b ' "$1" > "$T.bl" || return 0
+    cut -d' ' -f1 "$T.bl" | present > "$T.have" || true
+    : > "$T.ob"; : > "$T.done"
+    while read -r p a h; do
+        grep -qxF "$p" "$T.have" && { echo "$p" >> "$T.done"; continue; }
+        [ -f "$D/b/$h" ] || continue
+        z="$T.z.$h"; zstd -q -12 -T0 -c "$D/b/$h" > "$z" || return 1
+        echo "$p $(sha256sum "$z" | cut -d' ' -f1) $(wc -c < "$z") $z" >> "$T.ob"
+    done < "$T.bl"
+    if [ -s "$T.ob" ]; then
+        objs=$(awk '{ printf "%s{\"oid\":\"%s\",\"size\":%s}", (NR > 1 ? "," : ""), $2, $3 }' "$T.ob")
+        code=$(curl -s -m 120 -w '%{http_code}' -H @"$H" -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' \
+            -d "{\"operation\":\"upload\",\"transfers\":[\"basic\"],\"hash_algo\":\"sha256\",\"objects\":[$objs]}" \
+            "$GIT.git/info/lfs/objects/batch" -o "$T.lb")
+        case $code in 2??) ;; 429) echo "coord cache: HF's rate limit: $(cut -c1-120 "$T.lb")" >&2; return 9 ;; *) return 1 ;; esac
+        # (one object a line: split before each "oid")
+        sed 's/"oid": *"/\n&/g' "$T.lb" > "$T.lo"
+        while read -r p oid sz z; do
+            l=$(grep "\"oid\": *\"$oid\"" "$T.lo" | head -1)
+            href=$(printf '%s' "$l" | grep -o '"upload": *{ *"href": *"[^"]*"' | sed 's/.*"href": *"//; s/"$//')
+            if [ -n "$href" ]; then
+                curl -sf -m 3600 --retry 3 -X PUT -T "$z" "$href" -o /dev/null || continue
+                vref=$(printf '%s' "$l" | grep -o '"verify": *{ *"href": *"[^"]*"' | sed 's/.*"href": *"//; s/"$//')
+                [ -z "$vref" ] || curl -sf -m 120 -H @"$H" -H 'Content-Type: application/vnd.git-lfs+json' \
+                    -d "{\"oid\":\"$oid\",\"size\":$sz}" "$vref" -o /dev/null || continue
+            fi
+            echo "$p $oid $sz" >> "$T.done"
+        done < "$T.ob"
+    fi
+    # (the chunk rewritten: a blob sent or already there "PATH OID SIZE" (dropped when the repo has it); else left "@b")
+    awk -v D="$T.done" 'BEGIN { while ((getline l < D) > 0) { split(l, f, " "); s[f[1]] = l } }
+        $2 == "@b" && ($1 in s) { if (s[$1] != $1) print s[$1]; next } { print }' "$1" > "$1.n" && mv "$1.n" "$1"
+    rm -f "$T".z.* "$T.ob" "$T.bl" "$T.have" "$T.done" "$T.lb" "$T.lo"
+    grep -q ' @b ' "$1" && return 1
+    return 0
+}
 # (one commit of every pending path; the pending list taken by rename, so concurrent puts start a new one)
 flush() {
     [ -n "$R" ] && [ -s "$D/pending" ] || return 0
@@ -69,14 +110,16 @@ flush() {
     split -l "${COORD_CACHE_CHUNK:-100}" "$T.u" "$T.k" || return 1
     bad=0
     for ch in "$T".k*; do
-        # (a blob: an LFS pointer ("PATH OID SIZE"); a record: a file of the commit itself, its bytes base64 from the local
-        # layer ("PATH @k KEY") - small, no LFS upload, nothing for HF to verify)
+        [ $bad = 429 ] || blobs "$ch" || { [ $? = 9 ] && bad=429; }
+        # (a blob: an LFS pointer ("PATH OID SIZE", blobs() wrote it; a staged one it could not send stays "PATH @b SHA" and is
+        # left out); a record: a file of the commit itself, its bytes base64 from the local layer ("PATH @k KEY") - small,
+        # no LFS upload, nothing for HF to verify)
         { echo "{\"key\":\"header\",\"value\":{\"summary\":\"coord cache: $(wc -l < "$ch") entries\"}}"
           while read -r p a b; do
               if [ "$a" = @k ]; then
                   [ -f "$D/k/$b" ] || continue
                   printf '{"key":"file","value":{"path":"%s","encoding":"base64","content":"%s"}}\n' "$p" "$(base64 < "$D/k/$b" | tr -d '\n')"
-              else printf '{"key":"lfsFile","value":{"path":"%s","algo":"sha256","oid":"%s","size":%s}}\n' "$p" "$a" "$b"; fi
+              elif [ "$a" != @b ]; then printf '{"key":"lfsFile","value":{"path":"%s","algo":"sha256","oid":"%s","size":%s}}\n' "$p" "$a" "$b"; fi
           done < "$ch"; } > "$T.n"
         # (no curl --retry: HF allows 128 commits a repo an hour and answers 429 with a Retry-After of up to an hour,
         # which curl would sleep out - a 429 keeps everything left pending for the next flush, at once)
@@ -84,7 +127,7 @@ flush() {
         else
             code=$(curl -s -m 600 -w '%{http_code}' -H @"$H" -H 'Content-Type: application/x-ndjson' --data-binary @"$T.n" "$API/commit/main" -o "$T.r")
             case $code in
-            2??) date +%s > "$D/last-commit" ;;
+            2??) date +%s > "$D/last-commit"; grep ' @b ' "$ch" >> "$D/pending" ;;   # (blobs not sent: next flush)
             429) cat "$ch" >> "$D/pending"; bad=429; echo "coord cache: HF's commit rate limit: $(cut -c1-120 "$T.r")" >&2 ;;
             *) cat "$ch" >> "$D/pending"; [ $bad = 0 ] && bad=1 ;;
             esac
@@ -121,15 +164,10 @@ put)
     if [ -n "$key" ]; then sub=k; else sub=b; h=$(sha256sum "$T.s" | cut -d' ' -f1); fi
     mv "$T.s" "$D/$sub/$h.t$$" && mv "$D/$sub/$h.t$$" "$D/$sub/$h" || exit 1
     if [ -n "$R" ]; then
-        p=$(rpath $sub "$h") up=1
-        # (a blob the repo has is not sent again; a record always is: last write wins)
-        if [ $sub = b ] && [ -n "$(echo "$p" | present)" ]; then up=; fi
-        if [ -n "$up" ] && [ $sub = k ]; then echo "$p @k $h" >> "$D/pending"   # (a record: in the commit itself)
-        elif [ -n "$up" ]; then
-            zstd -q -12 -T0 -c "$D/b/$h" > "$T.z" || exit 1
-            r=$(lfsput "$T.z") || { echo "coord cache: upload of $p failed" >&2; exit 1; }
-            echo "$p $r" >> "$D/pending"
-        fi
+        # (staged only: no HF call a put. A put used to ask paths-info and LFS batch + verify for each blob, ~3 API calls
+        # an object: one build's puts spent HF's 1000 API requests / 5 min for every user of the token, 2026-12-11.
+        # flush asks once a chunk of 100: paths-info, one LFS batch of all its blobs, then the commit)
+        echo "$(rpath $sub "$h") @$sub $h" >> "$D/pending"
         # (COORD_CACHE_DEFER: the record staged too, committed by the build's final flush - microbuild puts one a action)
         # (and a record commits at once only COORD_CACHE_GAP s (60) after the last commit: the rest wait for the next
         # put, a flush, or the coordinator's flush every few minutes - HF's 128 commits an hour)
