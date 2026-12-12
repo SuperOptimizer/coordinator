@@ -9,7 +9,9 @@
       -s SHA       the commit (pushed: the instance fetches it)
       -v K=V       a variable for the repo's setup/pre/post hooks and the command (e.g. -v MCC=abc1234)
       -e K=V       an environment variable for the command
-      -g GPU,...   acceptable GPU names (vast's gpu_name, e.g. "RTX 5090")   -n N   GPUs (one box)   -M GB   min VRAM
+      -g, --gpu GPU,...  acceptable GPU names ("RTX 5090", or "5090"). Without it: the site's cheap default GPUs
+                 ([vast] default_gpus) while -M fits cheap_gb, else any that fits   -n N   GPUs (one box)
+    -M, --mem GB min VRAM          --target   timing that decides a setup: the site's target_gpus
       -t SECS      max run time (default 1800)        -d KEY   dedupe key     -a ID   after job ID (repeatable)
       -f FILE      a small file (<= 64 KB) shipped into the checkout         -F PATH  a file to fetch back (repeatable)
       -T TAG       a host capability the job needs (repeatable): prof (GPU counters open), bar1-large, drv-NNN
