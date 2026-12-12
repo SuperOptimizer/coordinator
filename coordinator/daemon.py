@@ -155,9 +155,12 @@ def place(cfg, c):
             finish(cfg, c, j, -1, time.time(), time.time(), "failed")
     qd = [j for j in qd if all(a in done for a in json.loads(j["spec"]).get("after", []))]
     qd.sort(key=lambda j: (K.get(j["kind"], {}).get("prio", 9), run.get(j["owner"], 0), j["created"]))
+    waiting = {j["kind"] for j in qd}
     for j in qd:
         s = json.loads(j["spec"])
-        hosts = [h for h in c.execute("SELECT * FROM hosts").fetchall() if fits(cfg, s, h)]
+        hosts = [h for h in c.execute("SELECT * FROM hosts").fetchall() if fits(cfg, s, h)
+                 and json.loads(h["info"] or "{}").get("for") in (None, s["kind"], *([] if json.loads(h["info"] or "{}").get("for") in waiting else [json.loads(h["info"] or "{}").get("for")]))]
+        # (an instance rented for a kind serves that kind while it has jobs waiting; others only when it has none)
         if s["where"] == "local":   # (the slot's kinds in priority order: a slot goes first to the kind listed first)
             hosts.sort(key=lambda h: cfg["local"][h["name"]]["kinds"].index(s["kind"]))
         else:
@@ -189,7 +192,7 @@ def scale(cfg, c, want, vs):
         if h["state"] == "renting" and not alive(h["pid"], h["pstart"]):
             d = os.path.join(cfg["state_dir"], "vast", n)
             if os.path.exists(os.path.join(d, "ssh")) and os.path.exists(os.path.join(d, "create.json")):
-                info = json.load(open(os.path.join(d, "create.json")))
+                info = dict(json.load(open(os.path.join(d, "create.json"))), **{"for": json.loads(h["info"] or "{}").get("for")})
                 c.execute("UPDATE hosts SET state='idle', rate=?, type=?, used=?, info=? WHERE name=?",
                           (info.get("rate", 0), info.get("gpu"), now, json.dumps(info), h["name"]))
                 ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h", host=h["name"])
@@ -215,8 +218,14 @@ def scale(cfg, c, want, vs):
         shape = (tuple(s.get("gpu") or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0))
         if shape in seen: continue   # (one rental per shape a pass: the next pass sees it renting)
         if any(fits(cfg, s, h) for h in vh): continue   # (a host came up this pass: the next pass places the job there)
-        if any(h["state"] == "renting" and h["info"] == json.dumps({"want": list(shape)}) for h in vh): continue
-        if len(vh) >= V["max_instances"] or renting >= V["max_renting"]: break
+        if any(h["state"] == "renting" and json.loads(h["info"] or "{}").get("want") == json.loads(json.dumps(list(shape))) for h in vh): continue
+        # (per kind: at most its max_instances (kinds.K.max_instances); and a kind with work but no instance may rent past
+        # the pool's max by one - no class waits behind another's long queue)
+        mine = sum(1 for h in vh if json.loads(h["info"] or "{}").get("for") == s["kind"])
+        kmax = cfg["kinds"].get(s["kind"], {}).get("max_instances", V["max_instances"])
+        if mine >= kmax: continue
+        if renting >= V["max_renting"] and mine > 0: continue
+        if len(vh) >= V["max_instances"] + (1 if mine == 0 else 0): continue
         seen.add(shape)
         names = {h["name"] for h in vh}; k = 0
         while f"vast:q{k}" in names: k += 1
@@ -235,7 +244,7 @@ def scale(cfg, c, want, vs):
                              stdout=open(os.path.join(cfg["state_dir"], "rent", name + ".log"), "a"), stderr=subprocess.STDOUT)
         c.execute("INSERT INTO hosts(name,kind,type,state,created,pid,pstart,info) VALUES(?,?,?,?,?,?,?,?)",
                   ("vast:" + name, "vast", "/".join(s.get("gpu") or []) or "any", "renting", now, p.pid, pstart(p.pid),
-                   json.dumps({"want": list(shape)})))
+                   json.dumps({"want": list(shape), "for": s["kind"]})))
         ev(c, f"renting for job {j['id']} ({s['kind']})", j["id"], "vast:" + name)
         renting += 1; vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
 
