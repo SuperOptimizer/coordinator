@@ -20,6 +20,13 @@ def write_runner(cfg, j, h):
     T = int(s["maxtime"])
     L = [f"# coordinator job {j['id']} on {h['name']}", "set -u", f"export COORD_JOB={j['id']}", "t0=$(date +%s)",
          f"exec > {q(jd)}/log 2>&1 < /dev/null"]
+    if h["kind"] == "local":   # (a slot's share of a machine others use: [local.X] nice and cpu_quota ("400%"); a systemd
+        # scope where there is one - systemd-run --scope execs in place, so the recorded pid stays the runner's)
+        p = cfg["local"][h["name"]]
+        if p.get("cpu_quota") or p.get("nice"):
+            sc = f"systemd-run --user --scope -q -p CPUQuota={p['cpu_quota']} " if p.get("cpu_quota") else ""
+            L.insert(2, f'[ -n "${{COORD_SCOPED:-}}" ] || {{ export COORD_SCOPED=1; {"" if not sc else sc.strip() + " true 2>/dev/null && exec " + sc}'
+                        f'nice -n {int(p.get("nice", 0))} sh "$0"; exec nice -n {int(p.get("nice", 0))} sh "$0"; }}')
     if h["kind"] == "local" and not s.get("repo"):
         p = cfg["local"][h["name"]]
         L += [f"cd {q(s.get('cwd') or out)} || exit 1", vars_ + envs]

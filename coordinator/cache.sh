@@ -101,7 +101,8 @@ put)
             r=$(lfsput "$T.z") || { echo "coord cache: upload of $p failed" >&2; exit 1; }
             echo "$p $r" >> "$D/pending"
         fi
-        if [ $sub = k ]; then flush || exit 1; fi
+        # (COORD_CACHE_DEFER: the record staged too, committed by the build's final flush - microbuild puts one a action)
+        if [ $sub = k ] && [ -z "${COORD_CACHE_DEFER:-}" ]; then flush || exit 1; fi
     fi
     [ $sub = b ] && echo "$h"; exit 0 ;;
 flush) flush ;;

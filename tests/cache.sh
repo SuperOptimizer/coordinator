@@ -84,6 +84,11 @@ $C put "$T/big" > /dev/null || fail "second put"
 echo "$k2 1" | $C put --key "$k2" - || fail "remote put --key"
 [ "$(grep -c '^commit' "$T/hf/log")" = 1 ] || fail "not one commit for the build: $(grep commit "$T/hf/log")"
 [ "$(grep -c '^put' "$T/hf/log")" = 3 ] || fail "objects uploaded: $(grep -c '^put' "$T/hf/log") (want 3: two blobs, one record)"
+# (COORD_CACHE_DEFER: records staged, no commit until the build's flush, then one)
+k3=$(printf 'c%.0s' $(seq 64)) k4=$(printf 'd%.0s' $(seq 64))
+echo d | $C put - > /dev/null; echo r3 | COORD_CACHE_DEFER=1 $C put --key "$k3" - && echo r4 | COORD_CACHE_DEFER=1 $C put --key "$k4" - || fail "deferred put --key"
+[ "$(grep -c '^commit' "$T/hf/log")" = 1 ] || fail "a deferred record committed"
+$C flush && [ "$(grep -c '^commit' "$T/hf/log")" = 2 ] || fail "flush: not one commit"
 # (a second machine: nothing local)
 export COORD_CACHE_DIR=$T/m2
 [ "$(printf '%s\n%s\n%s\n' "$b1" "$b2" "$k1" | $C has | sort)" = "$(printf '%s\n%s\n' "$b1" "$b2" | sort)" ] || fail "remote has"
@@ -91,7 +96,7 @@ export COORD_CACHE_DIR=$T/m2
 $C get "$b1" "$T/o" && cmp -s "$T/big" "$T/o" || fail "remote get"
 [ -f "$T/m2/b/$b1" ] || fail "a remote read fills the local layer"
 [ "$($C get --key "$k2")" = "$k2 1" ] || fail "remote get --key"
-$C put "$T/big" > /dev/null; [ "$(grep -c '^put' "$T/hf/log")" = 3 ] || fail "a blob the repo has went up again"
+np=$(grep -c '^put' "$T/hf/log"); $C put "$T/big" > /dev/null; [ "$(grep -c '^put' "$T/hf/log")" = "$np" ] || fail "a blob the repo has went up again"
 # (a corrupt blob: the stored object's content is not the digest's)
 o=$(ls "$T/hf/obj" | head -1); for f in "$T"/hf/obj/*; do :; done
 export COORD_CACHE_DIR=$T/m3

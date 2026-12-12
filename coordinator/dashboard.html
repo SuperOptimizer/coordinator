@@ -103,7 +103,12 @@ function lines(series, o = {}) {
   const xt = o.xtime ? timeticks(x0, x1) : {v: ticks(x0, x1, 5), f: xf};
   for (const v of xt.v) g += `<text x="${X(v)}" y="${H - 6}" text-anchor="middle">${xt.f(v)}</text>`;
   g += `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="var(--axis)"/>`;
-  for (const r of o.refs || []) g += `<line x1="${L}" x2="${W - R}" y1="${Y(r.y)}" y2="${Y(r.y)}" stroke="${r.c || "var(--mut)"}" stroke-dasharray="5 4" ${tip(r.name + ": " + yf(r.y))}/><text x="${W - R}" y="${Y(r.y) - 3}" text-anchor="end">${esc(r.name)}</text>`;
+  // (reference lines: each labelled unless it sits within 11 px of one labelled already - those share its label,
+  // "+N", and every name and value is in the line's tooltip)
+  const rs = (o.refs || []).slice().sort((p, q) => q.y - p.y), lab = [];
+  for (const r of rs) { const near = lab.find(l => Math.abs(Y(l.y) - Y(r.y)) < 11); if (near) near.more.push(r); else lab.push({...r, more: []}); }
+  for (const r of rs) g += `<line x1="${L}" x2="${W - R}" y1="${Y(r.y)}" y2="${Y(r.y)}" stroke="${r.c || "var(--mut)"}" stroke-dasharray="5 4" ${tip(r.name + ": " + yf(r.y))}/>`;
+  for (const l of lab) g += `<text x="${W - R}" y="${Y(l.y) - 3}" text-anchor="end" ${tip([l, ...l.more].map(r => r.name + ": " + yf(r.y)).join("\n"))}>${esc(l.name)}${l.more.length ? " +" + l.more.length : ""}</text>`;
   for (const v of o.vx || []) g += `<line x1="${X(v.x)}" x2="${X(v.x)}" y1="${T}" y2="${H - B}" stroke="var(--mut)" stroke-dasharray="2 3"/><text x="${X(v.x) + 3}" y="${T + 9}">${esc(v.name)}</text>`;
   series.forEach((s, i) => {
     const p = s.pts.filter(q => q[1] != null && isFinite(q[1]) && (!o.logy || q[1] > 0) && q[0] >= x0 && q[0] <= x1); if (!p.length) return;
