@@ -91,7 +91,12 @@ def host(cfg):
             if any("nvidia" in os.readlink(f"/proc/{p}/fd/{f}") for f in os.listdir(f"/proc/{p}/fd")):
                 ds.append({"pid": int(p), "cmd": open(f"/proc/{p}/cmdline").read().replace("\0", " ")[:100]})
         except Exception: pass
-    h["dstate"] = ds
+    # (only one held in D state across polls, over 10 s: a moment in D is ordinary - disk I/O, a context torn down at exit)
+    seen = C.setdefault("dseen", {}); now = time.time()
+    for k in list(seen):
+        if k not in {d["pid"] for d in ds}: seen.pop(k)
+    for d in ds: seen.setdefault(d["pid"], now)
+    h["dstate"] = [dict(d, held_s=now - seen[d["pid"]]) for d in ds if now - seen[d["pid"]] > 10]
     try: h["health"] = json.load(open(os.path.join(cfg["state_dir"], "health.json")))
     except Exception: h["health"] = {}
     C["host"] = h
