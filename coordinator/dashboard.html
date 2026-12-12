@@ -414,7 +414,7 @@ const SECS = [
          Object.entries(s.panels || {}).map(([k, v]) => `<h3>${esc(k)}</h3><pre class=mono>${esc(v)}</pre>`).join("")); },
    /agent/],
 ];
-const SILENT = 30;
+let SILENT = 60;   // (the server's agent_silent_min, set from each state)
 function agentrows(s) { const by = {}; (s.notes || []).forEach(n => by[n.agent] = n);
   const ex = s.agents_expected || [], names = [...ex, ...Object.keys(by).filter(k => !ex.includes(k))];
   return names.map(a => { const n = by[a]; return n ? {...n, silent: s.now - n.t > SILENT * 60} : {agent: a, silent: true}; }); }
@@ -482,7 +482,7 @@ function renderOne(id, s) {
 }
 let last = null; const seen = new Set(LS("seen") || []);
 function render(s) {
-  last = s; $("age").textContent = new Date(s.now * 1000).toLocaleTimeString();
+  last = s; SILENT = s.silent_min || 60; $("age").textContent = new Date(s.now * 1000).toLocaleTimeString();
   const A = s.alerts || [], sym = l => `<span class="sym ${l}">${l === "bad" ? "✕" : "!"}</span>`;
   $("alerts").innerHTML = !A.length ? `<div class="one ok">✓ no alerts</div>` :
     `<div class="one"><span class="n ${A.some(a => a[0] === "bad") ? "bad" : ""}">${sym(A.some(a => a[0] === "bad") ? "bad" : "warn")}${A.length} alert${A.length > 1 ? "s" : ""}</span>${esc(A[0][1])}</div>` +

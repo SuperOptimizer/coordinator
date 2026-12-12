@@ -21,7 +21,7 @@ and the site's own typed panels. Everything site-specific comes from config [web
   gate_history = "shell command"                JSON lines, one per gate batch of another queue (compared with ours):
                                                 {"t", "shas": [...], "verdict", "wall", "cost", "gb", "culprit", "slow": [[job, s]],
                                                 "failed": [...], "warm": hit fraction}
-Thresholds: [web.thresholds] gpu_idle_min (5), queue_stall_min (30), agent_silent_min (30), instance_idle_min (10)."""
+Thresholds: [web.thresholds] gpu_idle_min (5), queue_stall_min (30), agent_silent_min (60), instance_idle_min (10)."""
 import glob, json, os, re, subprocess, threading, time
 from coordinator.common import db
 
@@ -397,7 +397,7 @@ def perf(cfg, c):
 
 def alerts(cfg, st):
     """what bit us, as one list: [level, text]"""
-    T = dict({"gpu_idle_min": 5, "queue_stall_min": 30, "agent_silent_min": 30, "instance_idle_min": 10}, **cfg["web"].get("thresholds", {}))
+    T = dict({"gpu_idle_min": 5, "queue_stall_min": 30, "agent_silent_min": 60, "instance_idle_min": 10}, **cfg["web"].get("thresholds", {}))
     A = []; h = C["host"]; now = time.time()
     for n, r in (h.get("health") or {}).items():
         if not r.get("ok"): A.append(["bad", f"{n} UNHEALTHY (preflight): {r.get('why')}"])
@@ -452,6 +452,7 @@ def view(cfg, st):
                 if cj.get("t", 0) >= (x["created"] or 0) - 5: x["renting"] = {"offer": cj.get("offer"), "machine": cj.get("machine"), "gpu": cj.get("gpu"), "rate": cj.get("rate"), "id": cj.get("id"), "since": cj.get("t")}
             except Exception: pass
             x["renting_s"] = now - (x["created"] or now)
+    st["silent_min"] = dict({"agent_silent_min": 60}, **cfg["web"].get("thresholds", {}))["agent_silent_min"]
     return {"alerts": alerts(cfg, st), "host": C["host"], "hist": hist, "instances": C["instances"], "notes_hist": nh, "spend": spend(cfg, st.get("money")), "gates": gates(cfg, c),
             "landings": C["landings"], "market": C["market"], "prize": prize(cfg, c), "perf": perf(cfg, c),
             "json": {k: v for k, v in C["json"].items()}}
