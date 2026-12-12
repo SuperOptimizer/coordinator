@@ -351,7 +351,9 @@ def scale(cfg, c, want, vs):
         if len(vh) >= V["max_instances"] + (1 if mine == 0 else 0): why[-1] += "pool full"; continue
         why[-1] += "renting"
         seen.add(shape)
-        names = {h["name"] for h in vh}; k = 0
+        # (not a name vast still lists, nor one destroyed this pass: a destroy runs after the commit, and renting its name
+        # again at once failed "q3 exists already", job 105 2026-12-11)
+        names = {h["name"] for h in vh} | {"vast:" + n for n in (vs or {})} | {"vast:" + n for n in DESTROY}; k = 0
         while f"vast:q{k}" in names: k += 1
         name = f"q{k}"
         kd = cfg["kinds"].get(s["kind"], {})

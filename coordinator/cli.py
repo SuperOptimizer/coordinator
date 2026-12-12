@@ -11,7 +11,7 @@
       -e K=V       an environment variable for the command
       -g, --gpu GPU,...  acceptable GPU names ("RTX 5090", or "5090"). Without it: the site's cheap default GPUs
                  ([vast] default_gpus) while -M fits cheap_gb, else any that fits   -n N   GPUs (one box)
-    -M, --mem GB min VRAM          --target   timing that decides a setup: the site's target_gpus
+    -M, --mem GB min VRAM per GPU          --target   timing that decides a setup: the site's target_gpus
       -t SECS      max run time (default 1800)        -d KEY   dedupe key     -a ID   after job ID (repeatable)
       -f FILE      a small file (<= 64 KB) shipped into the checkout         -F PATH  a file to fetch back (repeatable)
       -T TAG       a host capability the job needs (repeatable): prof (GPU counters open), bar1-large, drv-NNN
@@ -101,6 +101,12 @@ def submit(a):
         spec.setdefault("cwd", os.getcwd())
     elif spec["where"] == "vast":
         if not CFG["vast"]["enabled"]: sys.exit("coord: vast is not enabled in the config")
+        # (-M is each GPU's memory: more than any GPU named has can never be rented - job 110 waited on -g 5090 -n 4 -M 64)
+        GB = {"RTX 5060 Ti": 16, "RTX 5070 Ti": 16, "RTX 5080": 16, "RTX 5090": 32, "RTX PRO 4000": 24, "RTX PRO 6000": 96, "B200": 180, "H100 SXM": 80, "H200": 141}
+        g = spec.get("gpu") or []
+        if g and all(x in GB for x in g) and float(spec.get("vram") or 0) > max(GB[x] for x in g):
+            sys.exit(f"coord: -M {spec['vram']:g} GB is per GPU; {', '.join(g)} has at most {max(GB[x] for x in g)} GB"
+                     + (f" (for {spec['vram']:g} GB over {spec['ngpu']} GPUs: -M {spec['vram'] / spec['ngpu']:g})" if int(spec.get("ngpu") or 1) > 1 else ""))
         if spec.get("repo") and spec["repo"] not in CFG["repos"]: sys.exit(f"coord: repo {spec['repo']} is not configured")
         if spec.get("repo") and not spec.get("sha"): sys.exit("coord: a repo job needs -s SHA")
     for s in spec["secrets"]:
