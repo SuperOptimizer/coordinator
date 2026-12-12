@@ -12,9 +12,16 @@ th { color:var(--mut); font-weight:500; } td.cmd { white-space:normal; max-width
 .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap:0 28px; }
 .tiles { display:flex; gap:24px; flex-wrap:wrap; margin-bottom:4px; } .tile b { display:block; font-size:18px; font-weight:600; }
 pre { background:transparent; border:1px solid var(--line); padding:8px; overflow:auto; max-height:320px; margin:0; }
-svg { vertical-align:middle; } .bar { display:inline-block; height:8px; background:var(--run); vertical-align:middle; }
+svg { vertical-align:middle; }
+#alerts div { padding:4px 8px; margin:0 0 3px; border-left:3px solid var(--warn); } #alerts div.bad { border-color:var(--bad); color:var(--bad); }
+#alerts .clear { border-color:var(--ok); color:var(--ok); } .gauge { display:inline-block; width:140px; height:8px; border:1px solid var(--line); vertical-align:middle; }
+.gauge i { display:block; height:100%; background:var(--run); } .gauge i.hot { background:var(--bad); }
+details > summary { cursor:pointer; color:var(--mut); } .bar { display:inline-block; height:8px; background:var(--run); vertical-align:middle; }
 </style></head><body>
 <h1>coordinator <span id="age" class="mut"></span></h1>
+<div id="alerts"></div>
+<div class="tiles" id="prize"></div>
+<div class="grid"><div><h2>Milestones</h2><table id="milestones"></table></div><div><h2>Best checkpoint</h2><div id="best"></div></div></div>
 <div class="tiles" id="money"></div>
 <div class="grid">
  <div><h2>Jobs</h2><table id="jobs"></table></div>
@@ -22,6 +29,14 @@ svg { vertical-align:middle; } .bar { display:inline-block; height:8px; backgrou
       <h2>Agents</h2><table id="notes"></table>
       <h2>Events</h2><table id="events"></table></div>
 </div>
+<div class="grid">
+ <div><h2>Host health</h2><div id="hosth"></div></div>
+ <div><h2>Spend</h2><div id="spend"></div></div>
+</div>
+<h2>Gates</h2><div id="gates"></div>
+<div class="grid"><div><h2>Landings</h2><div id="landings"></div></div><div><h2>Throughput (tracked runs)</h2><table id="perf"></table>
+ <h2>vast market</h2><table id="market"></table></div></div>
+<div id="jsonp"></div>
 <h2>Experiments <span class="mut">(click to plot; several to compare)</span></h2><table id="tracked"></table>
 <div id="plots"></div>
 <h2>Run feeds</h2><table id="runs"></table>
@@ -71,7 +86,75 @@ function render(s) {
       `<td class="${r.state === "error" ? "failed" : r.state === "done" ? "done" : "running"}">${esc(r.state)}</td><td>${r.step ?? ""}</td><td>${r.loss == null ? "" : (+r.loss).toPrecision(4)}</td>` +
       `<td>${r.sps ?? ""}</td><td class="cmd">${r.harness ? esc(Object.entries(r.harness.scores).map(([k, v]) => k + " " + (typeof v === "object" && v.auc != null ? (+v.auc).toFixed(3) : "")).join(" ")) : ""}</td>` +
       `<td>${esc(r.parent || "")}</td><td>${esc(r.tags || "")}</td><td class="mut">${ago(r.updated, now)}</td></tr>`).join("");
+  extra(s);
   $("panels").innerHTML = Object.entries(s.panels || {}).map(([k, v]) => `<h2>${esc(k)}</h2><pre>${esc(v)}</pre>`).join("");
+}
+const gb = x => x == null ? "" : (+x).toFixed(x < 10 ? 1 : 0);
+const gauge = (v, max) => { const f = max ? Math.min(v / max, 1) : 0; return `<span class="gauge"><i class="${f > .9 ? "hot" : ""}" style="width:${(f * 100).toFixed(0)}%"></i></span>`; };
+const day = t => new Date(t * 1000).toISOString().slice(5, 16).replace("T", " ");
+function table(cols, rows) { return `<table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr>` + rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join("")}</tr>`).join("") + "</table>"; }
+function tplot(title, series, unit) {   // series {name: [[x, y]]}
+  const sets = Object.entries(series).map(([k, v]) => ({name: k, pts: v}));
+  return lineplot(title + (unit ? " (" + unit + ")" : ""), sets) + `<div class="mut">${sets.map((x, i) => `<span style="color:${palette[i % palette.length]}">■</span> ${esc(x.name)}`).join("  ")}</div>`;
+}
+const cls = st => st === "failed" || st === "FAIL" ? "failed" : /passed|landed|PASS/.test(st) ? "done" : "running";
+function extra(s) {
+  const now = s.now, A = s.alerts || [];
+  $("alerts").innerHTML = A.length ? A.map(a => `<div class="${a[0]}">${esc(a[1])}</div>`).join("") : `<div class="clear">no alerts</div>`;
+  const P = s.prize || {};
+  $("prize").innerHTML = (P.countdowns || []).map(c => { const d = (c.t - now) / 86400;
+    return `<div class="tile">${esc(c.name)}<b>${d >= 0 ? d.toFixed(1) + " days" : "passed"}</b><span class="mut">${new Date(c.t * 1000).toDateString()}</span></div>`; }).join("");
+  $("milestones").innerHTML = (P.milestones || []).map(m => `<tr><td>${esc(m.id)}</td><td class="cmd">${esc(m.name)}</td><td>${esc(m.date || "")}</td>` +
+    `<td class="${/done|met/.test(m.status || "") ? "done" : /late|miss|block/.test(m.status || "") ? "failed" : "queued"}">${esc(m.status || "")}</td></tr>`).join("");
+  const B = P.best;
+  $("best").innerHTML = !B ? "<span class=mut>none yet</span>" :
+    `<div><b>${(+B.value).toFixed(4)}</b> <span class="mut">${esc(B.expr)}</span></div><div>${esc(B.run)} step ${B.step ?? ""}</div><div class="cmd mut">${esc(B.ckpt)}</div>` +
+    table(["item", "scores"], Object.entries(B.scores || {}).map(([k, v]) => [esc(k), esc(typeof v === "object" ?
+      Object.entries(v).map(([a, b]) => a + " " + (typeof b === "number" ? b.toFixed(4) : b)).join("  ") : v)]));
+  const H = s.host || {};
+  $("hosth").innerHTML = !H.t ? "" :
+    `<div class="tiles"><div class="tile">cpu<b>${H.cpu ?? "-"}%</b><span class="mut">${H.ncpu} cores, load ${(H.load || []).join(" ")}</span></div>` +
+    (H.mem ? `<div class="tile">ram<b>${gb(H.mem.total_gb - H.mem.avail_gb)} / ${gb(H.mem.total_gb)} G</b></div>` : "") +
+    `<div class="tile">up<b>${dur(H.uptime_s)}</b></div></div>` +
+    table(["cgroup", "memory", ""], Object.entries(H.cgroups || {}).map(([k, v]) => [esc(k), `${gb(v.gb)} G${v.max_gb ? " of " + gb(v.max_gb) + " G" : ""}`, v.max_gb ? gauge(v.gb, v.max_gb) : ""])) +
+    table(["disk", "used", ""], Object.entries(H.disks || {}).map(([k, v]) => [esc(k), `${gb(v.total_gb - v.free_gb)} of ${gb(v.total_gb)} G`, gauge(v.total_gb - v.free_gb, v.total_gb)])) +
+    table(["gpu", "temp", "power", "sm/mem MHz", "util", "mem", "health", "xid"], (H.gpus || []).map(g => {
+      const hh = Object.values(H.health || {}).find(x => x.gpu === g.index);
+      return [g.index + " " + esc(g.name), (g.temp ?? "") + "°C", `${g.power ?? ""} / ${g.plimit ?? ""} W`, `${g.sm_mhz ?? ""} / ${g.mem_mhz ?? ""}`, (g.util ?? "") + "%",
+        `${gb((g.mem || 0) / 1024)} / ${gb((g.memtot || 0) / 1024)} G`,
+        hh ? (hh.ok ? `<span class=done>ok</span>` : `<span class=failed>${esc(hh.why)}</span>`) : "", hh ? Object.values(hh.xid || {}).join("") : ""]; }));
+  const S = s.spend;
+  $("spend").innerHTML = !S ? "" :
+    (S.gauges || []).map(g => `<div>${esc(g.name)} ${gauge(g.spent, g.dollars)} $${g.spent.toFixed(2)} of $${g.dollars}</div>`).join("") +
+    (S.projection ? `<div class="mut">at the current burn to ${esc(S.projection.end)} (${S.projection.hours.toFixed(0)} h): $${S.projection.dollars.toFixed(2)} more</div>` : "") +
+    table(["purpose", "spent (sampled)", "now $/h"], Object.entries(S.cumulative || {}).map(([k, v]) => [esc(k), "$" + v.toFixed(2), (+((S.series[k] || []).slice(-1)[0] || [0, 0])[1]).toFixed(3)])) +
+    table(["provider", "$/h"], Object.entries(S.provider || {}).map(([k, v]) => [esc(k), (+v).toFixed(3)])) +
+    tplot("$/h by purpose", S.series || {}, "");
+  const G = s.gates || {};
+  $("gates").innerHTML = table(["batch", "repo", "state", "when", "wall", "$", "commits", "other queue", "failed", "slowest"],
+      (G.ours || []).map(b => [b.id, esc(b.repo), `<span class="${cls(b.state)}">${esc(b.state)}</span>`, day(b.t), dur(b.wall), b.cost.toFixed(3),
+        esc(b.shas.map(x => x.slice(0, 8)).join(" ")),
+        b.other ? `<span class="${b.agree ? "done" : "failed"}">${esc(b.other)}${b.agree ? " (agrees)" : " (differs)"}</span>` : "",
+        `<span class="cmd">${esc(b.failed.join(" "))}</span>`, esc(b.slow.map(x => x[0] + " " + dur(x[1])).join(", "))])) +
+    ((G.other || []).length ? "<h2>gate queue (other)</h2>" + table(["when", "commits", "verdict", "wall", "$", "GB", "culprit", "warm", "failed", "slowest"],
+      G.other.slice().reverse().slice(0, 25).map(r => [day(r.t), esc((r.shas || []).map(x => x.slice(0, 8)).join(" ")),
+        `<span class="${cls(r.verdict)}">${esc(r.verdict)}</span>`, dur(r.wall), r.cost == null ? "" : (+r.cost).toFixed(3), r.gb ?? "",
+        esc(r.culprit || ""), r.warm == null ? "" : (r.warm * 100).toFixed(0) + "%",
+        `<span class="cmd">${esc((r.failed || []).join(" "))}</span>`, esc((r.slow || []).map(x => x[0] + " " + dur(x[1])).join(", "))])) : "");
+  const L = (s.landings || {}).repos || {};
+  $("landings").innerHTML = Object.entries(L).map(([n, cs], i) => `<details ${i === 0 ? "open" : ""}><summary>${esc(n)} <span class="mut">${cs[0] ? ago(cs[0].t, now) + " ago: " + esc(cs[0].subject.slice(0, 70)) : ""}</span></summary>` +
+    table(["sha", "when", "who", "subject", "lock"], cs.map(c => [esc(c.sha.slice(0, 8)), ago(c.t, now), esc(c.author), `<span class="cmd">${esc(c.subject)}</span>`, esc(c.lock || "")])) + "</details>").join("");
+  const f = (x, d) => x == null ? "" : x.toFixed(d);
+  $("perf").innerHTML = !(s.perf || []).length ? "" : "<tr><th>run</th><th>kind</th><th>gpu</th><th>n</th><th>samples/s</th><th>step s</th><th>Mvox/s</th></tr>" +
+    s.perf.map(r => `<tr><td>${esc(r.run)}</td><td>${esc(r.kind)}</td><td>${esc(r.gpu || r.host || "")}</td><td>${r.ngpu ?? ""}</td><td>${f(r.sps, 2)}</td><td>${f(r.gpu_s, 3)}</td><td>${f(r.mvox_s, 1)}</td></tr>`).join("");
+  const M = (s.market || {}).rows || {}, o3 = xs => (xs || []).map(o => `$${o.rate} <span class=mut>${o.tb}$/TB ${o.down}Mb ${esc(o.where)}</span>`).join("<br>");
+  $("market").innerHTML = !Object.keys(M).length ? "" : `<tr><th>shape</th><th>bid (cheapest 3)</th><th>n</th><th>on-demand</th><th>n</th></tr>` +
+    Object.values(M).map(r => `<tr><td>${esc(r.name)}</td><td>${o3(r.bid)}</td><td>${r.bid_n ?? ""}</td><td>${o3(r.ondemand)}</td><td>${r.ondemand_n ?? ""}</td></tr>`).join("") +
+    `<tr><td colspan=5 class=mut>as of ${ago(s.market.t, now)} ago</td></tr>`;
+  $("jsonp").innerHTML = Object.entries(s.json || {}).map(([n, v]) => `<h2>${esc(n)} <span class="mut">${v._t ? ago(v._t, now) + " ago" : ""}</span></h2>` +
+    (v.type === "table" ? table(v.cols || [], (v.rows || []).map(r => r.map(x => esc(typeof x === "number" ? +x.toPrecision(5) : x)))) :
+     v.type === "series" ? tplot("", v.series || {}, v.y) :
+     table(["", ""], Object.entries(v.items || {}).map(([k, x]) => [esc(k), esc(typeof x === "object" ? JSON.stringify(x) : x)])))).join("");
 }
 const sel = new Set(), palette = ["#2a5fa8", "#c4572a", "#2f7d4f", "#8a4fb0", "#a8741a", "#3a8f9a"];
 function toggle(id) { sel.has(id) ? sel.delete(id) : sel.add(id); plots(); }
@@ -82,7 +165,7 @@ function lineplot(title, sets) {
   const paths = sets.map((s, i) => `<path d="${s.pts.filter(p => p[1] != null).map((p, j) => (j ? "L" : "M") + X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join("")}" fill="none" stroke="${palette[i % palette.length]}" stroke-width="1.5"><title>${esc(s.name)}</title></path>`).join("");
   return `<div style="display:inline-block;margin:0 18px 12px 0"><div class="mut">${esc(title)}</div><svg width="${W}" height="${H}">` +
     `<text x="0" y="14" font-size="10" fill="currentColor">${(+y1).toPrecision(3)}</text><text x="0" y="${H - 20}" font-size="10" fill="currentColor">${(+y0).toPrecision(3)}</text>` +
-    `<text x="40" y="${H - 4}" font-size="10" fill="currentColor">${x0}</text><text x="${W - 40}" y="${H - 4}" font-size="10" fill="currentColor">${x1}</text>${paths}</svg></div>`;
+    `<text x="40" y="${H - 4}" font-size="10" fill="currentColor">${x0 > 1e9 ? day(x0) : x0}</text><text x="${W - 70}" y="${H - 4}" font-size="10" fill="currentColor">${x1 > 1e9 ? day(x1) : x1}</text>${paths}</svg></div>`;
 }
 async function plots() {
   const ids = [...sel]; if (!ids.length) { $("plots").innerHTML = ""; return; }

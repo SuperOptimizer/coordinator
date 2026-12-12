@@ -1,0 +1,318 @@
+"""The dashboard's wider view, polled in the web process (read-only towards everything it watches; it writes only its own
+spend samples): alerts, host health, spend over time, gate history, landings, the vast market, countdowns and milestones,
+and the site's own typed panels. Everything site-specific comes from config [web] (see config.example.toml):
+
+  cgroups = {NAME = "/sys/fs/cgroup/..."}      memory per cgroup (current, max)
+  disks = ["/", "/data"]                        disk use
+  countdowns = [{name = "...", t = "2027-01-10"}]
+  milestones = "PATH.json"                      [{id, name, date, status}] maintained by whoever owns the plan
+  best = {project = "...", harness = "mean(a.auc,b.auc)"}   the best checkpoint row, from the run tracker
+  budgets = [{name, dollars, start_credit}]     gauges (a budget not started: no start_credit)
+  phase_end = "2027-01-10"                      projected spend to then, at the current burn
+  repos = {NAME = "git URL"}                    landings: main's last commits (mirrors under STATE/mirrors)
+  lock_files = {NAME = "path"}                  per repo: commits touching it show the file's hash (a toolchain lock)
+  market = [{name = "5090", gpu = ["RTX 5090"], ngpu = 1}]   the cheapest offers, bid and on-demand, every 15 min
+  alerts = {NAME = "shell command"}             each output line is an alert
+  json = {NAME = {cmd = "...", every = 300}}    typed panels: {"type": "table", "cols": [...], "rows": [[...]]},
+                                                {"type": "series", "series": {"name": [[x, y], ...]}, "y": "unit"},
+                                                {"type": "kv", "items": {"k": "v"}}; a "alerts": [...] key adds alerts
+  gate_history = "shell command"                JSON lines, one per gate batch of another queue (compared with ours):
+                                                {"t", "shas": [...], "verdict", "wall", "cost", "gb", "culprit", "slow": [[job, s]],
+                                                "failed": [...], "warm": hit fraction}
+Thresholds: [web.thresholds] gpu_idle_min (5), queue_stall_min (30), agent_silent_min (30), instance_idle_min (10)."""
+import glob, json, os, re, subprocess, threading, time
+from coordinator.common import db
+
+C = {"host": {}, "gpu": {}, "dstate": [], "market": {}, "landings": {}, "json": {}, "alerts_cmd": {}, "gatehist": [],
+     "instances": [], "idle_since": {}}
+SECRET_RE = re.compile(r"(hf_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|[A-Fa-f0-9]{48,})")
+def scrub(t): return SECRET_RE.sub("<redacted>", t)
+
+def sh(cmd, timeout=60):
+    try: return scrub(subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout,
+                                     stdin=subprocess.DEVNULL).stdout)
+    except Exception as e: return ""
+
+def schema(c):
+    c.executescript("CREATE TABLE IF NOT EXISTS spend(t REAL PRIMARY KEY, credit REAL, burn REAL, by TEXT);")
+
+# ---------------------------------------------------------------- host health
+_cpu = [None]
+def host(cfg):
+    w = cfg["web"]; h = {"t": time.time()}
+    try:
+        a = [int(x) for x in open("/proc/stat").readline().split()[1:8]]
+        if _cpu[0]:
+            d = [x - y for x, y in zip(a, _cpu[0])]; tot = sum(d) or 1
+            h["cpu"] = round(100 * (1 - (d[3] + d[4]) / tot), 1)
+        _cpu[0] = a
+        h["ncpu"] = os.cpu_count(); h["load"] = open("/proc/loadavg").read().split()[:3]
+        m = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
+        h["mem"] = {"total_gb": m["MemTotal"] / 2**20, "avail_gb": m["MemAvailable"] / 2**20}
+        h["uptime_s"] = float(open("/proc/uptime").read().split()[0])
+    except Exception: pass
+    cg = {}
+    for n, p in w.get("cgroups", {}).items():
+        for q in sorted(glob.glob(p)):   # (a glob: a scope's name may carry a run id)
+            try:
+                cur = int(open(os.path.join(q, "memory.current")).read())
+                mx = open(os.path.join(q, "memory.max")).read().strip()
+                cg[n if q == p else f"{n}:{os.path.basename(q)}"] = {"gb": cur / 2**30, "max_gb": None if mx == "max" else int(mx) / 2**30}
+            except Exception: pass
+    h["cgroups"] = cg
+    dk = {}
+    for p in w.get("disks", ["/"]):
+        try: s = os.statvfs(p); dk[p] = {"total_gb": s.f_blocks * s.f_frsize / 2**30, "free_gb": s.f_bavail * s.f_frsize / 2**30}
+        except Exception: pass
+    h["disks"] = dk
+    g = []
+    o = sh(["nvidia-smi", "--query-gpu=index,name,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem,utilization.gpu,memory.used,memory.total",
+            "--format=csv,noheader,nounits"], 20)
+    now = time.time()
+    for l in o.splitlines():
+        x = [v.strip() for v in l.split(",")]
+        if len(x) != 10: continue
+        num = lambda v: float(v) if re.match(r"^[0-9.]+$", v) else None
+        r = {"index": int(x[0]), "name": x[1], "temp": num(x[2]), "power": num(x[3]), "plimit": num(x[4]), "sm_mhz": num(x[5]),
+             "mem_mhz": num(x[6]), "util": num(x[7]), "mem": num(x[8]), "memtot": num(x[9])}
+        k = r["index"]   # (at 0% while holding memory since when: a wedged or stalled job)
+        if (r["util"] or 0) == 0 and (r["mem"] or 0) > 1024: C["idle_since"].setdefault(k, now)
+        else: C["idle_since"].pop(k, None)
+        r["idle_held_s"] = now - C["idle_since"][k] if k in C["idle_since"] else 0
+        g.append(r)
+    h["gpus"] = g
+    # (processes in D state holding an NVIDIA device: the sign of a driver wedge)
+    ds = []
+    for p in os.listdir("/proc"):
+        if not p.isdigit(): continue
+        try:
+            st = open(f"/proc/{p}/stat").read(); s = st[st.rindex(")") + 2]
+            if s != "D": continue
+            if any("nvidia" in os.readlink(f"/proc/{p}/fd/{f}") for f in os.listdir(f"/proc/{p}/fd")):
+                ds.append({"pid": int(p), "cmd": open(f"/proc/{p}/cmdline").read().replace("\0", " ")[:100]})
+        except Exception: pass
+    h["dstate"] = ds
+    try: h["health"] = json.load(open(os.path.join(cfg["state_dir"], "health.json")))
+    except Exception: h["health"] = {}
+    C["host"] = h
+
+# ---------------------------------------------------------------- money over time
+def sample_spend(cfg, money):
+    if not money or "credit" not in money: return
+    c = db(cfg["state_dir"]); schema(c)
+    last = c.execute("SELECT max(t) t FROM spend").fetchone()["t"] or 0
+    if time.time() - last < 300: return
+    c.execute("INSERT OR REPLACE INTO spend VALUES(?,?,?,?)", (time.time(), money["credit"], money["burn"], json.dumps(money["by_purpose"])))
+
+def spend(cfg, money):
+    """$/h per purpose over time, cumulative per purpose (the rate integrated), budgets as gauges, the projection"""
+    c = db(cfg["state_dir"]); schema(c); w = cfg["web"]
+    rows = c.execute("SELECT * FROM spend WHERE t > ? ORDER BY t", (time.time() - 14 * 86400,)).fetchall()
+    series, cum, prev = {}, {}, None
+    for r in rows:
+        by = json.loads(r["by"]); by["total"] = r["burn"]
+        for k, v in by.items(): series.setdefault(k, []).append([r["t"], v])
+        if prev:
+            dt = min(r["t"] - prev["t"], 900) / 3600   # (a gap in sampling: not counted past 15 min)
+            for k, v in json.loads(prev["by"]).items(): cum[k] = cum.get(k, 0) + v * dt
+        prev = r
+    credit = (money or {}).get("credit"); burn = (money or {}).get("burn") or 0
+    gauges = []
+    for b in w.get("budgets", []):
+        sp = max(b["start_credit"] - credit, 0) if credit is not None and b.get("start_credit") is not None else 0
+        gauges.append({"name": b["name"], "dollars": b["dollars"], "spent": sp})
+    proj = None
+    if w.get("phase_end"):
+        try:
+            end = time.mktime(time.strptime(w["phase_end"], "%Y-%m-%d"))
+            proj = {"end": w["phase_end"], "hours": max(end - time.time(), 0) / 3600}
+            proj["dollars"] = proj["hours"] * burn
+        except Exception: pass
+    return {"series": {k: v[-600:] for k, v in series.items()}, "cumulative": cum, "gauges": gauges, "projection": proj,
+            "provider": {"vast": burn}}
+
+# ---------------------------------------------------------------- the market, landings, typed panels, alert commands
+def market(cfg):
+    if not cfg["vast"]["enabled"] or not cfg["web"].get("market"): return
+    from coordinator.vast import Vast
+    v = Vast(cfg); out = {}
+    for m in cfg["web"]["market"]:
+        r = {"name": m["name"]}
+        for bid in (True, False):
+            try: os_ = v.search({"gpu": m.get("gpu"), "ngpu": m.get("ngpu", 1)}, bid=bid, n=50)
+            except Exception as e: r["error"] = str(e)[:120]; continue
+            os_.sort(key=lambda o: o["_rate"])
+            k = "bid" if bid else "ondemand"
+            r[k] = [{"rate": round(o["_rate"], 3), "tb": round((o.get("inet_down_cost") or 0) * 1000, 2),
+                     "down": int(o.get("inet_down") or 0), "rel": round(o.get("reliability2") or 0, 3),
+                     "where": (o.get("geolocation") or "")[-2:]} for o in os_[:3]]
+            r[k + "_n"] = len(os_)
+        out[m["name"]] = r
+    C["market"] = {"t": time.time(), "rows": out}
+
+def landings(cfg):
+    w = cfg["web"]; d = os.path.join(cfg["state_dir"], "mirrors"); os.makedirs(d, exist_ok=True); out = {}
+    for n, url in w.get("repos", {}).items():
+        m = os.path.join(d, n + ".git")
+        if not os.path.isdir(m): subprocess.run(["git", "clone", "-q", "--bare", "--filter=blob:none", url, m], capture_output=True, timeout=600)
+        subprocess.run(["git", "-C", m, "fetch", "-q", "origin", "+refs/heads/main:refs/heads/main"], capture_output=True, timeout=300)
+        lf = w.get("lock_files", {}).get(n)
+        lines = sh(["git", "-C", m, "log", "-15", "--format=%H%x09%ct%x09%an%x09%s", "main"], 60).splitlines()
+        cs = []
+        for l in lines:
+            x = l.split("\t", 3)
+            if len(x) < 4: continue
+            r = {"sha": x[0][:10], "t": int(x[1]), "author": x[2][:20], "subject": x[3][:120]}
+            if lf and sh(["git", "-C", m, "diff-tree", "--no-commit-id", "--name-only", "-r", x[0], "--", lf], 30).strip():
+                r["lock"] = sh(["git", "-C", m, "rev-parse", f"{x[0]}:{lf}"], 30).strip()[:12]
+            cs.append(r)
+        out[n] = cs
+    C["landings"] = {"t": time.time(), "repos": out}
+
+def jsonpanels(cfg, force=False):
+    for n, p in cfg["web"].get("json", {}).items():
+        last = C["json"].get(n, {}).get("_t", 0)
+        if not force and time.time() - last < float(p.get("every", 300)): continue
+        try: v = json.loads(sh(p["cmd"], float(p.get("timeout", 120))) or "null") or {}
+        except Exception as e: v = {"type": "kv", "items": {"error": str(e)[:200]}}
+        v["_t"] = time.time(); C["json"][n] = v
+
+def alertcmds(cfg):
+    for n, cmd in cfg["web"].get("alerts", {}).items():
+        C["alerts_cmd"][n] = [l.strip() for l in sh(cmd, 60).splitlines() if l.strip()][:20]
+    gh = cfg["web"].get("gate_history")
+    if gh:
+        rows = []
+        for l in sh(gh, 120).splitlines():
+            try: rows.append(json.loads(l))
+            except Exception: pass
+        C["gatehist"] = rows[-60:]
+
+def instances(cfg):
+    if not cfg["vast"]["enabled"]: return
+    from coordinator.vast import Vast
+    try: C["instances"] = [{"label": i.get("label"), "status": i.get("actual_status"), "rate": i.get("dph_total"),
+                            "start": i.get("start_date"), "gpu": i.get("gpu_name")} for i in Vast(cfg).instances(all_labels=True)]
+    except Exception: pass
+
+def poller(cfg, cache):
+    t = {}
+    def due(k, s):
+        if time.time() - t.get(k, 0) < s: return False
+        t[k] = time.time(); return True
+    while True:
+        for k, s, f in (("host", 15, lambda: host(cfg)), ("inst", 60, lambda: instances(cfg)), ("alerts", 60, lambda: alertcmds(cfg)),
+                        ("json", 30, lambda: jsonpanels(cfg)), ("land", 600, lambda: landings(cfg)), ("market", 900, lambda: market(cfg)),
+                        ("spend", 60, lambda: sample_spend(cfg, cache.get("money")))):
+            if due(k, s):
+                try: f()
+                except Exception as e: print(f"coord web: {k}: {e}", flush=True)
+        time.sleep(5)
+
+# ---------------------------------------------------------------- what the page gets
+def gates(cfg, c):
+    out = []
+    try:
+        for b in c.execute("SELECT * FROM batches ORDER BY id DESC LIMIT 40"):
+            kids = json.loads(b["children"] or "[]"); jobs = []
+            if kids:
+                q = ",".join("?" * len(kids))
+                jobs = [dict(r) for r in c.execute(f"SELECT id, state, cost, started, ended, spec FROM jobs WHERE id IN ({q})", kids)]
+            mem = [r["sha"] for r in c.execute(f"SELECT sha FROM gates WHERE id IN ({','.join('?' * len(json.loads(b['members'])))})",
+                                                    json.loads(b["members"]))] if json.loads(b["members"]) else []
+            slow = sorted(((json.loads(j["spec"]).get("cmd", [""])[-1], (j["ended"] or 0) - (j["started"] or 0)) for j in jobs if j["started"]),
+                          key=lambda x: -x[1])[:3]
+            out.append({"id": b["id"], "repo": b["repo"], "state": b["state"], "t": b["created"],
+                        "wall": (b["ended"] or time.time()) - b["created"], "cost": sum(j["cost"] or 0 for j in jobs),
+                        "shas": mem, "land": b["land"], "msg": (b["msg"] or "")[:200],
+                        "failed": [json.loads(j["spec"]).get("cmd", [""])[-1] for j in jobs if j["state"] == "failed"], "slow": slow})
+    except Exception: pass
+    # (agreement with the other queue: the same commits, both verdicts)
+    other = {}
+    for r in C["gatehist"]:
+        for s in r.get("shas", []): other[s[:8]] = r.get("verdict")
+    for b in out:
+        vs = {other.get(s[:8]) for s in b["shas"]} - {None}
+        if vs and b["state"] in ("passed", "failed", "landed"):
+            mine = "PASS" if b["state"] in ("passed", "landed") else "FAIL"
+            b["other"] = "/".join(sorted(vs)); b["agree"] = vs == {mine}
+    return {"ours": out, "other": C["gatehist"]}
+
+def prize(cfg, c):
+    w = cfg["web"]; out = {"countdowns": [], "milestones": [], "best": None}
+    for d in w.get("countdowns", []):
+        try: out["countdowns"].append({"name": d["name"], "t": time.mktime(time.strptime(d["t"], "%Y-%m-%d"))})
+        except Exception: pass
+    if w.get("milestones"):
+        try: out["milestones"] = json.load(open(os.path.expanduser(w["milestones"])))
+        except Exception as e: out["milestones"] = [{"id": "-", "name": f"({os.path.basename(w['milestones'])}: {e})"[:120]}]
+    b = w.get("best")
+    if b:
+        from coordinator import runs as R
+        rows = []
+        try:
+            for r in c.execute("SELECT id FROM runs WHERE project=?", (b["project"],)):
+                rows += R.harness_rows(c, r["id"], b["harness"])
+        except Exception: pass
+        if rows:
+            v, rid, st, ck, sc = max(rows, key=lambda x: x[0])
+            out["best"] = {"value": v, "expr": b["harness"], "run": rid, "step": st, "ckpt": ck, "scores": sc}
+    return out
+
+def perf(cfg, c):
+    """the tracked runs' throughput: samples/s and step seconds, mean of the last 100 points, by GPU type"""
+    from coordinator import runs as R
+    out = []
+    try:
+        for r in c.execute("SELECT * FROM runs WHERE updated > ? ORDER BY updated DESC LIMIT 60", (time.time() - 7 * 86400,)):
+            cf = json.loads(r["config"] or "{}"); row = {"run": r["id"], "project": r["project"], "kind": r["kind"], "host": r["host"],
+                                                        "gpu": cf.get("gpu") or cf.get("gpu_name"), "ngpu": cf.get("ngpu") or cf.get("world")}
+            for k in ("sps", "gpu_s", "mvox_s"):
+                p = R.series(c, r["id"], k)[-100:]
+                if p: row[k] = sum(x[2] for x in p) / len(p)
+            if len(row) > 6: out.append(row)
+    except Exception: pass
+    return out
+
+def alerts(cfg, st):
+    """what bit us, as one list: [level, text]"""
+    T = dict({"gpu_idle_min": 5, "queue_stall_min": 30, "agent_silent_min": 30, "instance_idle_min": 10}, **cfg["web"].get("thresholds", {}))
+    A = []; h = C["host"]; now = time.time()
+    for n, r in (h.get("health") or {}).items():
+        if not r.get("ok"): A.append(["bad", f"{n} UNHEALTHY (preflight): {r.get('why')}"])
+        for g, x in (r.get("xid") or {}).items():
+            if x: A.append(["bad" if not r.get("ok") else "warn", f"GPU {g}: {x} NVRM Xid lines since boot"])
+    for d in h.get("dstate", []): A.append(["bad", f"pid {d['pid']} in D state with an NVIDIA device open: {d['cmd']}"])
+    for g in h.get("gpus", []):
+        if g["idle_held_s"] > T["gpu_idle_min"] * 60:
+            A.append(["warn", f"GPU {g['index']} at 0% for {g['idle_held_s'] / 60:.0f} min holding {g['mem'] / 1024:.1f} GB"])
+    for x in st["hosts"]:
+        if x["state"] == "unhealthy": A.append(["bad", f"slot {x['name']} unhealthy: {x.get('health') or ''}"])
+        if x["kind"] == "vast" and x["state"] == "idle" and now - (x["used"] or now) > T["instance_idle_min"] * 60:
+            A.append(["warn", f"{x['name']} idle {(now - x['used']) / 60:.0f} min at ${x['rate']:.3f}/h"])
+    for i in C["instances"]:
+        if i["status"] not in ("running", "loading", None):
+            A.append(["bad", f"vast instance {i['label']} is {i['status']} (still billing its disk) ${i['rate'] or 0:.3f}/h"])
+    m = st.get("money") or {}
+    if m.get("caps"):
+        if m.get("burn", 0) > m["caps"].get("total", 1e9): A.append(["bad", f"burn ${m['burn']:.2f}/h over the total cap ${m['caps']['total']:.2f}/h"])
+        for k, v in (m.get("by_purpose") or {}).items():
+            if k in m["caps"] and v > m["caps"][k]: A.append(["warn", f"{k} at ${v:.2f}/h over its cap ${m['caps'][k]:.2f}/h"])
+    for n in st["notes"]:   # (an agent that wrote today and has gone quiet)
+        if now - 86400 < n["t"] < now - T["agent_silent_min"] * 60: A.append(["warn", f"agent {n['agent']} silent {(now - n['t']) / 60:.0f} min"])
+    for j in st["jobs"]:
+        if j["state"] == "queued" and now - j["created"] > T["queue_stall_min"] * 60 and j["kind"] == "gate":
+            A.append(["warn", f"gate job {j['id']} queued {(now - j['created']) / 60:.0f} min"]); break
+    for n, ls in C["alerts_cmd"].items():
+        for l in ls: A.append(["bad" if l.startswith("!") else "warn", f"{n}: {l.lstrip('!').strip()}"])
+    for n, v in C["json"].items():
+        for l in v.get("alerts", []) if isinstance(v, dict) else []: A.append(["warn", f"{n}: {l}"])
+    return A
+
+def view(cfg, st):
+    c = db(cfg["state_dir"])
+    hi = {r["name"]: json.loads(r["info"] or "{}").get("health") for r in c.execute("SELECT name, info FROM hosts")}
+    for x in st["hosts"]: x["health"] = hi.get(x["name"])
+    return {"alerts": alerts(cfg, st), "host": C["host"], "spend": spend(cfg, st.get("money")), "gates": gates(cfg, c),
+            "landings": C["landings"], "market": C["market"], "prize": prize(cfg, c), "perf": perf(cfg, c),
+            "json": {k: v for k, v in C["json"].items()}}

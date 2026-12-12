@@ -95,6 +95,13 @@ blacklisted. The dashboard alerts on both.
   - command panels (config `[web.panels]`, e.g. a merge queue's listing).
 - Secret-looking strings are redacted from panels.
 
+The wider view (coordinator/insight.py, polled in the web process): an alerts bar (unhealthy GPUs and Xid counts, D-state
+processes holding an NVIDIA device, a GPU at 0% holding memory, idle or stopped instances, spend over a cap, quiet agents,
+stalled gate jobs, and the site's alert commands); countdowns, milestones and the best checkpoint; host health (CPU, RAM per
+cgroup, disks, GPU temperature, power and clocks); spend over time (sampled every 5 min into the `spend` table; cumulative per
+purpose, budget gauges, a projection); gate history with agreement against another queue's verdicts; landings per repo with a
+lock file's hash; tracked runs' throughput; the cheapest vast offers per shape; and typed site panels (table, series, kv).
+
 ## Run feeds
 A training or evaluation run appends JSON lines to a file the config's `[web] runs` globs match:
 ```

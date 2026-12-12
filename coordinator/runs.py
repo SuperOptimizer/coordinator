@@ -129,6 +129,18 @@ def tail_feeds(c, globs):
             c.execute("INSERT OR REPLACE INTO feeds VALUES(?,?,?)", (p, off + end, stt.st_ino))
 
 # ---------------------------------------------------------------- the CLI
+def harness_rows(c, rid, hx):
+    """run RID's checkpoints scored by a harness expression - ITEM.COL, or mean(ITEM.COL,...): (value, run, step, ckpt, scores)"""
+    terms = hx[5:-1].split(",") if hx.startswith("mean(") and hx.endswith(")") else [hx]; rows = []
+    for h in c.execute("SELECT ckpt, step, scores FROM harness WHERE run=?", (rid,)):
+        sc = json.loads(h["scores"]); vals = []
+        for tm in terms:
+            it, _, col = tm.strip().rpartition(".")
+            v = (sc.get(it) or {}).get(col) if isinstance(sc.get(it), dict) else None
+            if isinstance(v, (int, float)): vals.append(v)
+        if len(vals) == len(terms): rows.append((sum(vals) / len(vals), rid, h["step"], h["ckpt"], sc))
+    return rows
+
 def opt(a, name, default=None, many=False):
     out = []; i = 0
     while i < len(a):
@@ -217,15 +229,7 @@ def cli(cfg, db, a):
         rows = []
         for r in c.execute("SELECT id, project FROM runs"):
             if p and r["project"] != p: continue
-            if hx:
-                terms = hx[5:-1].split(",") if hx.startswith("mean(") and hx.endswith(")") else [hx]
-                for h in c.execute("SELECT ckpt, step, scores FROM harness WHERE run=?", (r["id"],)):
-                    sc = json.loads(h["scores"]); vals = []
-                    for tm in terms:
-                        it, _, col = tm.strip().rpartition(".")
-                        v = (sc.get(it) or {}).get(col) if isinstance(sc.get(it), dict) else None
-                        if isinstance(v, (int, float)): vals.append(v)
-                    if len(vals) == len(terms): rows.append((sum(vals) / len(vals), r["id"], h["step"], h["ckpt"], sc))
+            if hx: rows += harness_rows(c, r["id"], hx)
             else:
                 pts = series(c, r["id"], m)
                 if pts: tl = pts[-100:]; rows.append((sum(x[2] for x in tl) / len(tl), r["id"], tl[-1][0], "", None))

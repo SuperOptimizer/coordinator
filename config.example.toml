@@ -84,4 +84,23 @@ format = "bearer-header"                      # or "raw"
 [web]
 port = 8765
 runs = []                                     # globs of JSON-lines run feeds (docs/design.md: Run feeds)
+# the wider view (coordinator/insight.py has the formats)
+disks = ["/"]                                 # disk use
+cgroups = {}                                  # NAME = "/sys/fs/cgroup/... (a glob)": memory current / max
+countdowns = []                               # [{name = "...", t = "YYYY-MM-DD"}]
+milestones = ""                               # a JSON file: [{id, name, date, status}]
+best = {}                                     # {project = "...", harness = "mean(ITEM.COL,...)"}: the best checkpoint
+budgets = []                                  # gauges: [{name, dollars, start_credit}]
+phase_end = ""                                # YYYY-MM-DD: spend projected to then at the current burn
+repos = {}                                    # NAME = "git URL": landings (main's last commits)
+lock_files = {}                               # NAME = "path": commits touching it show its hash
+market = []                                   # [{name = "1x", gpu = ["..."], ngpu = 1}]: cheapest offers every 15 min
+alerts = {}                                   # NAME = "shell command": each output line an alert ("!" first: severe)
+gate_history = ""                             # a shell command printing another gate queue's batches as JSON lines
+[web.thresholds]
+gpu_idle_min = 5
+queue_stall_min = 30
+agent_silent_min = 30
+instance_idle_min = 10
+[web.json]                                    # NAME = {cmd = "...", every = 300}: typed panels (table / series / kv)
 [web.panels]                                  # NAME = "shell command" shown as text, refreshed every 30 s

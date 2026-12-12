@@ -1,6 +1,7 @@
 """The dashboard: one static page and /api/state (JSON), served on 127.0.0.1 only (reach it with an ssh tunnel). Read-only:
 no request changes anything. Panels: jobs, machines (local GPUs via nvidia-smi, vast instances via a query over ssh),
-money (vast credit, burn, caps, budget), run feeds (JSON-lines files, config [web] runs), agents' notes, and command panels
+money (vast credit, burn, caps, budget), and insight.py's wider view (alerts, host health, spend over time, gates,
+landings, the market, countdowns, typed site panels), run feeds (JSON-lines files, config [web] runs), agents' notes, and command panels
 (config [web.panels]: NAME = "shell command", run every 30 s - e.g. a gate queue's listing). Nothing secret is served:
 env values whose names look secret are redacted, and panels' output is passed through the same filter."""
 import glob, http.server, json, os, re, subprocess, threading, time
@@ -94,13 +95,20 @@ def state(cfg):
                        "parent": r["parent"], "tags": r["tags"], "updated": r["updated"], "host": r["host"],
                        "loss": R.last(c, r["id"], "loss/total"), "sps": R.last(c, r["id"], "sps"), "harness": best})
     except Exception: pass
-    return {"now": now, "tracked": tr, "jobs": jobs, "hosts": hosts, "notes": notes, "events": evs, "money": CACHE["money"],
+    st = {"now": now, "tracked": tr, "jobs": jobs, "hosts": hosts, "notes": notes, "events": evs, "money": CACHE["money"],
             "load": CACHE["gpus"].get("_load"), "runs": runs(cfg), "panels": CACHE["panels"]}
+    from coordinator import insight
+    try: st.update(insight.view(cfg, st))
+    except Exception as e: st["alerts"] = [["warn", f"dashboard: {e}"[:200]]]
+    return st
 
 PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "dashboard.html")
 
 def serve(cfg):
     threading.Thread(target=poller, args=(cfg,), daemon=True).start()
+    from coordinator import insight
+    insight.schema(db(cfg["state_dir"]))
+    threading.Thread(target=insight.poller, args=(cfg, CACHE), daemon=True).start()
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def do_GET(self):
