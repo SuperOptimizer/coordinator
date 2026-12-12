@@ -92,7 +92,8 @@ UNHEALTHY = 197   # (a runner's exit code: the host's preflight refused it; the 
 def preflight(jd, R, gpu=""):
     """the runner's lines that run preflight.sh on the host (R: how to run a command there) before the job: refused, the
     runner exits UNHEALTHY, the reason in jobs/ID/preflight"""
-    run = f"{R} {q(f'sh -s {gpu}')} < {q(PREFLIGHT)}" if R != "sh -c" else f"sh {q(PREFLIGHT)} {gpu}"
+    # (to a file there first: an image's sh may have no -s - mbox's has none)
+    run = f"{R} {q(f'cat > /tmp/coord-preflight.sh && sh /tmp/coord-preflight.sh {gpu}')} < {q(PREFLIGHT)}" if R != "sh -c" else f"sh {q(PREFLIGHT)} {gpu}"
     return [f"{run} > {q(jd)}/preflight 2>&1; if [ $? = 3 ]; then cat {q(jd)}/preflight; "
             f"echo \"{UNHEALTHY} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; exit 0; fi"]
 

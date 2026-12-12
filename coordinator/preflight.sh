@@ -3,7 +3,7 @@
 # completing work, and the next CUDA start spun in UVM holding the lock every other CUDA process then waited on.)
 # Refused when, in the last PREFLIGHT_WINDOW seconds (1800), the kernel log has an NVRM Xid line for one of the GPUs (by index,
 # nvidia-smi's order; default CUDA_VISIBLE_DEVICES, else all) or any hung-task report; or a process held in D state (over 10 s) has an
-# NVIDIA device open; or nvidia-smi does not answer in 30 s. A kernel log this host does not let us read (a container) is not a refusal:
+# NVIDIA device open; or nvidia-smi (or mcuda-smi) does not answer in 30 s. A kernel log this host does not let us read (a container) is not a refusal:
 # the other checks still run.
 # Prints "preflight: clear" (exit 0), or "preflight: refused: REASON" (exit 3). Also "xid GPU N" lines: Xid counts per GPU since
 # boot, for the dashboard.
@@ -11,8 +11,15 @@ W=${PREFLIGHT_WINDOW:-1800}
 gpus=$*
 [ -n "$gpus" ] || gpus=$(echo "${CUDA_VISIBLE_DEVICES:-}" | tr , ' ')
 refuse() { echo "preflight: refused: $*"; exit 3; }
-map=$(timeout 30 nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader 2>/dev/null) ||
-    refuse "nvidia-smi did not answer in 30 s"
+# (GPU index to PCI bus: nvidia-smi's; where it does not run - our images ship mcuda-smi, and an nvidia-smi whose loader is
+# missing - the driver's /proc entries in bus order, which is nvidia-smi's order, with mcuda-smi as the liveness check)
+map=$(timeout 30 nvidia-smi --query-gpu=index,pci.bus_id --format=csv,noheader 2>/dev/null); rc=$?
+if [ $rc -eq 124 ]; then refuse "nvidia-smi did not answer in 30 s"
+elif [ $rc -ne 0 ] || [ -z "$map" ]; then
+    command -v mcuda-smi >/dev/null || [ $rc -eq 0 ] || refuse "nvidia-smi failed ($rc) and there is no mcuda-smi"
+    if command -v mcuda-smi >/dev/null; then timeout 30 mcuda-smi --query-gpu=index --format=csv,noheader >/dev/null 2>&1 || refuse "mcuda-smi did not answer in 30 s"; fi
+    map=$(ls /proc/driver/nvidia/gpus 2>/dev/null | sort | awk '{ print NR - 1 ", " $0 }')
+fi
 [ -n "$gpus" ] || gpus=$(echo "$map" | cut -d, -f1)
 # (the kernel log with seconds since boot: dmesg's raw form; journalctl's when dmesg is not readable)
 log=$(dmesg 2>/dev/null) || log=$(journalctl -k -b -o short-monotonic --no-pager 2>/dev/null) || log=
