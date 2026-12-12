@@ -457,6 +457,9 @@ def view(cfg, st):
                 if cj.get("t", 0) >= (x["created"] or 0) - 5: x["renting"] = {"offer": cj.get("offer"), "machine": cj.get("machine"), "gpu": cj.get("gpu"), "rate": cj.get("rate"), "id": cj.get("id"), "since": cj.get("t")}
             except Exception: pass
             x["renting_s"] = now - (x["created"] or now)
+    V = cfg["vast"]; st["vastlimits"] = {"caps": V.get("caps", {}), "max_instances": V.get("max_instances"), "max_renting": V.get("max_renting"),
+        "idle_destroy_min": round(V.get("idle_destroy", 0) / 60), "interruptible": V.get("interruptible"),
+        "kinds": {k: v["max_instances"] for k, v in cfg["kinds"].items() if "max_instances" in v}}
     st["silent_min"] = dict({"agent_silent_min": 60}, **cfg["web"].get("thresholds", {}))["agent_silent_min"]
     return {"alerts": alerts(cfg, st), "host": C["host"], "hist": hist, "instances": C["instances"], "notes_hist": nh, "spend": spend(cfg, st.get("money")), "gates": gates(cfg, c),
             "landings": C["landings"], "market": C["market"], "prize": prize(cfg, c), "perf": perf(cfg, c),

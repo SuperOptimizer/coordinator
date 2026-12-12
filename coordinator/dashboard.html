@@ -345,6 +345,13 @@ const SECS = [
      const pe = S.projection, proj = pe && cs.length ? [[now, cs[cs.length - 1][1]], [now + pe.hours * 3600, cs[cs.length - 1][1] + pe.dollars]] : [];
      return `<div class="grid3">${(S.gauges || []).map(g => `<div ${tip(`${g.name}: $${g.spent.toFixed(2)} of $${g.dollars}`)}><div class="mut" style="font-size:12px">${esc(g.name)} budget <span style="float:right">$${g.spent.toFixed(2)} / $${g.dollars}</span></div>${bar(g.spent / g.dollars, statusc(g.spent / g.dollars))}</div>`).join("")}` +
          (m.credit != null ? `<div><div class="mut" style="font-size:12px">credit</div><div style="font-size:18px;font-weight:600">$${m.credit.toFixed(2)}</div></div>` : "") + `</div>` +
+       (() => { const L = s.vastlimits || {}, cp = L.caps || {}, by = m.by_purpose || {};
+         const now_ = k => k === "total" ? (m.burn || 0) : (by[k] || 0);
+         const its = Object.keys(cp).map(k => ({label: k, v: now_(k), ref: cp[k], c: k === "total" ? C(3) : C(0),
+           tip: `${k}: $${now_(k).toFixed(3)}/h now, cap $${(+cp[k]).toFixed(2)}/h`}));
+         return its.length ? `<h3>Rate now against each cap ($/h; the mark is the cap)</h3>${hbars(its, {fmt: v => "$" + v.toFixed(2), refname: "cap"})}` +
+           `<div class="mut" style="font-size:12px">instances at most ${L.max_instances ?? "?"} (renting at once ${L.max_renting ?? "?"})` +
+           Object.entries(L.kinds || {}).map(([k, v]) => ` · ${esc(k)} ${v}`).join("") + ` · idle destroy ${L.idle_destroy_min ?? "?"} min · ${L.interruptible ? "interruptible first" : "on-demand"}</div>` : ""; })() +
        `<div class="grid"><div><h3>$/h by purpose</h3>${st}</div>` +
        `<div><h3>Spent since sampling began, and the burn projected to ${esc(pe ? pe.end : "")}</h3>${lines([{name: "spent", pts: cs, c: C(0)}, {name: "projected at current burn", pts: proj, c: C(1), dash: true}],
           {xtime: true, refs: (S.gauges || []).map(g => ({y: g.dollars, name: g.name + " $" + g.dollars})).filter(r => r.y <= Math.max(200, (proj[1] || [0, 0])[1] * 1.2)), yfmt: v => "$" + v.toFixed(0), ymin0: true})}</div></div>` +
