@@ -201,6 +201,7 @@ def scale(cfg, c, want, vs):
     for j, s in want:
         shape = (tuple(s.get("gpu") or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0))
         if shape in seen: continue   # (one rental per shape a pass: the next pass sees it renting)
+        if any(fits(cfg, s, h) for h in vh): continue   # (a host came up this pass: the next pass places the job there)
         if any(h["state"] == "renting" and h["info"] == json.dumps({"want": list(shape)}) for h in vh): continue
         if len(vh) >= V["max_instances"] or renting >= V["max_renting"]: break
         seen.add(shape)
