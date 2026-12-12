@@ -6,7 +6,7 @@ touched the batch's files (then gated again). On a failure a batch of several is
 half gated again; one alone fails. Known failures (the gate file's `known`: "JOB REASON" lines) do not fail a gate.
 
 Site config, per repository: [gates.NAME] workdir (a clone the scheduler's machine can push from), main ("main"),
-ref_prefix ("coord-gate/"), land (false: shadow - verdicts only), file (a fallback gate file), files (scripts shipped to
+url (the push URL, default the repo's), ref_prefix ("coord-gate/"), land (false: shadow - verdicts only), file (a fallback gate file), files (scripts shipped to
 each job), kind ("gate"), max_members (8)."""
 import json, os, re, shlex, subprocess, sys, time, tomllib
 from coordinator.common import db, ev, pstart, alive
@@ -125,7 +125,7 @@ def resolve_vars(w, sha, spec, given):
 def controller(cfg, bid):
     c = db(cfg["state_dir"]); schema(c)
     b = c.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
-    g = gcfg(cfg, b["repo"]); w = g["workdir"]; url = cfg["repos"][b["repo"]]["url"]
+    g = gcfg(cfg, b["repo"]); w = g["workdir"]; url = g.get("url") or cfg["repos"][b["repo"]]["url"]   # (url: one this machine pushes to)
     mem = [c.execute("SELECT * FROM gates WHERE id=?", (i,)).fetchone() for i in json.loads(b["members"])]
     say(f"batch b{bid}: {b['repo']} {len(mem)} member(s), state {b['state']}")
     def setb(**kw):
