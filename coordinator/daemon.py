@@ -75,7 +75,10 @@ def write_runner(cfg, j, h):
                   " < /dev/null || { echo 'coord: the commit did not fetch (pushed?)'; rc=1; exit 1; }"]
             setup = repo.get("setup")
             if setup:
-                L += [f"{R} {q(f'cd {W} && {pre} [ -f .coord-ready ] || {{ ( {setup} ) > {W}.setup.log 2>&1 && touch .coord-ready; }} || {{ tail -20 {W}.setup.log; exit 1; }}')}"
+                # (.coord-ready holds the hash of the -v variables setup ran with: other ones - a new MCC - run it again; jobs
+                # 95/96 with -v MCC=a8bb7ae ran on the checkout an earlier MCC had set up, its mcc and binaries, 2026-12-11)
+                vh = vhash(s)
+                L += [f"{R} {q(f'cd {W} && {pre} [ \"$(cat .coord-ready 2>/dev/null)\" = {vh} ] || {{ rm -f .coord-ready; ( {setup} ) > {W}.setup.log 2>&1 && echo {vh} > .coord-ready; }} || {{ tail -20 {W}.setup.log; exit 1; }}')}"
                       " < /dev/null || { echo 'coord: setup failed'; rc=1; exit 1; }"]
         else: L += [f"{R} 'mkdir -p {W}' < /dev/null"]
         for n in s.get("files", {}): L += [f"{R} 'cat > {W}/{os.path.basename(n)}' < {q(os.path.basename(n))}"]
@@ -138,6 +141,11 @@ def fits(cfg, s, h):
     if s.get("ondemand") and info.get("bid"): return False   # (preempted once: on-demand instances only)
     return True
 
+def vhash(s):   # (a job's -v variables, as setup sees them: the setup it needs, with its repo and sha)
+    return hashlib.sha256(json.dumps(sorted((s.get("vars") or {}).items())).encode()).hexdigest()[:12]
+
+def bkey(s): return f'{s.get("repo")}@{s.get("sha")}#{vhash(s)}'   # (a host's builds: set up for exactly this)
+
 def finish(cfg, c, j, rc, t0, t1, state=None):
     jd = jobdir(cfg, j["id"]); s = json.loads(j["spec"]); os.makedirs(jd, exist_ok=True)
     h = c.execute("SELECT * FROM hosts WHERE name=?", (j["host"],)).fetchone()
@@ -157,7 +165,7 @@ def finish(cfg, c, j, rc, t0, t1, state=None):
     st = state or ("done" if rc == 0 else "failed")
     c.execute("UPDATE jobs SET state=?, rc=?, ended=?, cost=?, record=? WHERE id=?", (st, rc, t1, cost, json.dumps(rec), j["id"]))
     if h:
-        key = f'{s.get("repo")}@{s.get("sha")}'
+        key = bkey(s)
         b = h["builds"] if not s.get("sha") or key in h["builds"].split() else (h["builds"] + " " + key).strip()
         c.execute("UPDATE hosts SET state=CASE WHEN state='busy' THEN 'idle' WHEN state='busydrain' THEN 'draining' ELSE state END, job=NULL, used=?, builds=? WHERE name=?",
                   (time.time(), b, h["name"]))
@@ -236,7 +244,7 @@ def place(cfg, c):
         if s["where"] == "local":   # (the slot's kinds in priority order: a slot goes first to the kind listed first)
             hosts.sort(key=lambda h: cfg["local"][h["name"]]["kinds"].index(s["kind"]))
         else:
-            key = f'{s.get("repo")}@{s.get("sha")}'
+            key = bkey(s)
             hosts.sort(key=lambda h: (key not in h["builds"].split(), h["rate"]))
         if not hosts:
             if s["where"] == "vast": want.append((j, s))
