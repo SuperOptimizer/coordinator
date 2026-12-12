@@ -264,9 +264,9 @@ def owner_of(cfg, label):
     return {"by": "?", "live": False, "what": "unknown label"}
 
 def gpustat(line):
-    """nvidia-smi over the instance's ssh (the account's key, as the pool and the gate use), 15 s at most"""
+    """mcuda-smi (our images: their nvidia-smi may not run), else nvidia-smi, over the instance's ssh (the account's key, as the pool and the gate use), 15 s at most"""
     try:
-        o = subprocess.run(["sh", "-c", line + " nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits"],
+        o = subprocess.run(["sh", "-c", line + " 'Q=--query-gpu=utilization.gpu,memory.used,memory.total; mcuda-smi $Q --format=csv,noheader,nounits 2>/dev/null || nvidia-smi $Q --format=csv,noheader,nounits'"],
                            capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL).stdout
         rows = [[float(x) for x in l.split(",")] for l in o.splitlines() if l.count(",") == 2]
         return {"util": sum(r[0] for r in rows) / len(rows), "mem": sum(r[1] for r in rows), "memtot": sum(r[2] for r in rows), "n": len(rows)} if rows else None
