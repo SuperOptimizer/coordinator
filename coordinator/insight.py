@@ -309,6 +309,11 @@ def instances(cfg):
 
 def effview(cfg):
     from coordinator import eff
+    if cfg["vast"]["enabled"] and time.time() - C.get("charges_t", 0) > 1800:   # (vast's books: every 30 min)
+        C["charges_t"] = time.time()
+        try:
+            with W: eff.fetch_charges(cfg, db(cfg["state_dir"], write=True))
+        except Exception as e: print(f"coord web: charges: {e}", flush=True)
     C["eff"] = eff.view(cfg, db(cfg["state_dir"]))
 
 def poller(cfg, cache):

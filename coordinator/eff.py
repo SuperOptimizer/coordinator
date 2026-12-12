@@ -20,7 +20,42 @@ PH = ("busy", "jobidle", "prep", "boot", "idle", "down", "unknown")
 def schema(c):
     c.executescript("""CREATE TABLE IF NOT EXISTS isamp(t REAL, inst TEXT, status TEXT, rate REAL, ngpu INTEGER, util REAL,
         mem REAL, memtot REAL);
-    CREATE INDEX IF NOT EXISTS isamp_t ON isamp(t); CREATE INDEX IF NOT EXISTS isamp_it ON isamp(inst, t);""")
+    CREATE INDEX IF NOT EXISTS isamp_t ON isamp(t); CREATE INDEX IF NOT EXISTS isamp_it ON isamp(inst, t);
+    CREATE TABLE IF NOT EXISTS vcharge(day REAL, label TEXT, source TEXT, gpu REAL, disk REAL, bw REAL, total REAL,
+        PRIMARY KEY(day, source));""")
+
+def fetch_charges(cfg, c, days=2, now=None):
+    """vast's own per-instance charges (GET charges/, per day: GPU, disk, bandwidth) into vcharge - what each instance
+    cost by vast's books, to explain what the sampled accounting does not ("unaccounted")"""
+    import json as J, urllib.parse as U
+    from coordinator.vast import Vast
+    now = now or time.time(); v = Vast(cfg); rows = []; tok = None
+    f = {"day": {"gte": int(day_start(now) - (days - 1) * 86400), "lte": int(now)}}
+    for _ in range(20):
+        q = {"select_filters": J.dumps(f)}
+        if tok: q["next_token"] = tok
+        r = v.call("GET", "charges/?" + U.urlencode(q))
+        for x in r.get("results") or []:
+            if x.get("type") != "instance": continue
+            it = {i.get("type"): i.get("amount") or 0 for i in x.get("items") or []}
+            rows.append((x.get("start"), (x.get("metadata") or {}).get("label") or "", x.get("source") or "",
+                         it.get("gpu", 0), it.get("disk", 0), it.get("bwu", 0) + it.get("bwd", 0), x.get("amount") or 0))
+        tok = r.get("next_token")
+        if not tok: break
+    c.executemany("INSERT OR REPLACE INTO vcharge VALUES(?,?,?,?,?,?,?)", rows)
+    return len(rows)
+
+def charges(c, t0, t1):
+    """vast's charges for the days [t0, t1] touches: totals by kind, and by label"""
+    try: rs = c.execute("SELECT * FROM vcharge WHERE day >= ? AND day < ?", (day_start(t0) - 1, t1)).fetchall()
+    except Exception: return None
+    if not rs: return None
+    by = {}
+    for r in rs:
+        b = by.setdefault(r["label"] or r["source"], {"gpu": 0.0, "disk": 0.0, "bw": 0.0, "total": 0.0})
+        for k in ("gpu", "disk", "bw", "total"): b[k] += r[k] or 0
+    return {"gpu": sum(b["gpu"] for b in by.values()), "disk": sum(b["disk"] for b in by.values()),
+            "bw": sum(b["bw"] for b in by.values()), "total": sum(b["total"] for b in by.values()), "by": by}
 
 def record(c, inst, now=None):
     """insight.instances' rows -> one isamp row each (best-effort, the caller's write connection)"""
@@ -171,6 +206,11 @@ def account(cfg, c, t0, t1, now=None, _inner=False):
     if P:
         acc = account(cfg, c, P["from"], P["to"], now, _inner=True)["total"]["cost"]
         T["paid"] = dict(P, accounted=acc, unaccounted=P["dollars"] - acc)
+    # (vast's own books for the days of the window: GPU, disk, bandwidth, and the instances this accounting never saw)
+    V = charges(c, t0, t1) if not _inner else None
+    if V:
+        V["unseen"] = {k: b["total"] for k, b in V["by"].items() if k not in I and b["total"] > 0.001}
+        V["accounted_all_day"] = T["cost"]; T["vast"] = V
     return {"t0": t0, "t1": t1, "inst": I, "jobs": sorted(jobs.values(), key=lambda x: -(x["waste"] or 0)), "total": T}
 
 def day_start(t): lt = time.localtime(t); return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
@@ -219,6 +259,8 @@ def backfill(cfg, c, since):
 def cli(cfg, c, a):
     """coord eff [--day YYYY-MM-DD | --days N] [--json]: GPU efficiency (default: today so far)"""
     now = time.time(); t0, t1 = day_start(now), now
+    if "--charges" in a:
+        n = fetch_charges(cfg, c); print(f"{n} instance-days of vast charges"); return 0
     if "--backfill" in a:
         c.execute("BEGIN IMMEDIATE"); n = backfill(cfg, c, now - KEEP); c.execute("COMMIT"); print(f"backfilled {n} samples"); return 0
     if "--day" in a:
@@ -230,6 +272,11 @@ def cli(cfg, c, a):
     print(f"GPU efficiency {time.strftime('%m-%d %H:%M', time.localtime(t0))} .. {time.strftime('%m-%d %H:%M', time.localtime(min(t1, now)))}: "
           + (f"{100 * T['eff']:.1f}%" if T["eff"] is not None else "-") +
           f" ({h(T['busy']):.2f} GPU-busy h of {h(T['billed']):.2f} billed h), ${T['cost']:.2f} spent, ${T['waste']:.2f} not on a busy GPU")
+    if T.get("vast"):
+        V = T["vast"]
+        print(f"  vast's books for these days: ${V['total']:.2f} = GPU ${V['gpu']:.2f} + disk ${V['disk']:.2f} + bandwidth ${V['bw']:.2f}"
+              f"; instances never sampled or accounted here: ${sum(V['unseen'].values()):.2f}" +
+              ("".join(f"\n      {k} ${v:.3f}" for k, v in sorted(V["unseen"].items(), key=lambda kv: -kv[1])[:10])))
     if T.get("paid"):
         P = T["paid"]; f_ = lambda t: time.strftime("%H:%M", time.localtime(t))
         print(f"  vast charged ${P['dollars']:.2f} {f_(P['from'])}..{f_(P['to'])} (its credit); accounted here ${P['accounted']:.2f}; unaccounted ${P['unaccounted']:.2f}")
