@@ -43,7 +43,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p.startswith("/upload/"): return self.reply(200)
         if not self.auth(): return
         if p.endswith("/paths-info/main"):
-            ps = urllib.parse.parse_qs(b.decode()).get("paths", []); log.write(f"info {ps}\n")
+            ps = urllib.parse.parse_qs(b.decode()).get("paths", []); log.write(f"info {ps}\n"); log.flush()
             return self.reply(200, json.dumps([{"path": x, "type": "file"} for x in ps if x in tree]).encode())
         if p.endswith(".git/info/lfs/objects/batch"):
             out = []; log.write("lfsbatch\n")
@@ -93,6 +93,12 @@ echo "$k2 1" | $C put --key "$k2" - || fail "remote put --key"
 [ "$(grep -c '^commit' "$T/hf/log")" = 1 ] || fail "not one commit for the build: $(grep commit "$T/hf/log")"
 [ "$(grep -c '^put' "$T/hf/log")" = 2 ] || fail "LFS uploads: $(grep -c '^put' "$T/hf/log") (want 2: the two blobs; a record is a file of the commit)"
 [ "$(grep -c '^info' "$T/hf/log")" = 1 ] && [ "$(grep -c '^lfsbatch' "$T/hf/log")" = 1 ] || fail "the build's HF API calls: $(grep -c '^info' "$T/hf/log") paths-info, $(grep -c '^lfsbatch' "$T/hf/log") LFS batch (want 1 each)"
+# (the local listing: a has of the same digests again asks HF nothing - committed paths known, misses for the TTL)
+miss=$(printf '%064d' 7); ni=$(grep -c '^info' "$T/hf/log")
+printf '%s\n%s\n' "$b1" "$miss" | COORD_CACHE_DIR=$T/m3 $C has > /dev/null; ni2=$(grep -c '^info' "$T/hf/log")
+printf '%s\n%s\n' "$b1" "$miss" | COORD_CACHE_DIR=$T/m3 $C has | grep -qx "$b1" || fail "has after the listing: $b1 not present"
+[ "$(grep -c '^info' "$T/hf/log")" = "$ni2" ] && [ "$ni2" = $((ni + 1)) ] || fail "has asked HF again within the TTL ($ni -> $ni2 -> $(grep -c '^info' "$T/hf/log"))"
+COORD_CACHE_DIR=$T/m1 $C calls | grep -q commit || fail "coord cache calls: no commits logged"
 # (COORD_CACHE_DEFER: records staged, no commit until the build's flush, then one)
 k3=$(printf 'c%.0s' $(seq 64)) k4=$(printf 'd%.0s' $(seq 64))
 echo d | $C put - > /dev/null; echo r3 | COORD_CACHE_DEFER=1 $C put --key "$k3" - && echo r4 | COORD_CACHE_DEFER=1 $C put --key "$k4" - || fail "deferred put --key"

@@ -32,32 +32,29 @@ if [ -n "$R" ]; then
     else R=   # (no token: the local layer only)
     fi
 fi
+# (each HF API call logged, "EPOCH WHAT", for `coord cache calls`: HF allows a token 1000 API requests / 5 min)
+api() { echo "$(date +%s) $1" >> "$D/api.log"; }
 rpath() { case $1 in b) echo "b/$(echo "$2" | cut -c1-2)/$2.zst" ;; k) echo "k/$(echo "$2" | cut -c1-2)/$2" ;; esac; }
 # (which of the paths on stdin the repo has: paths-info, 100 a call)
+# (the listing kept here: $D/remote, paths HF has (seen, or committed by us: entries never change once there);
+# $D/absent, "EPOCH PATH" seen missing, believed for COORD_CACHE_TTL s (300) - a lookup asks HF only for the rest)
 present() {
-    split -l 100 - "$T.p" 2>/dev/null || return 0
-    for f in "$T".p*; do
+    cat > "$T.pi"; now=$(date +%s); touch "$D/remote" "$D/absent"
+    grep -Fxf "$T.pi" "$D/remote" || true
+    awk -v t=$((now - ${COORD_CACHE_TTL:-300})) -v R="$D/remote" -v A="$D/absent" 'BEGIN { while ((getline l < R) > 0) r[l] = 1
+        while ((getline l < A) > 0) { split(l, f, " "); if (f[1] >= t) a[f[2]] = 1 } } !($0 in r) && !($0 in a)' "$T.pi" > "$T.pa"
+    split -l 100 "$T.pa" "$T.p" 2>/dev/null || return 0
+    for f in "$T".p[a-z][a-z]; do
         [ -s "$f" ] || continue
         sed 's/^/paths=/' "$f" | paste -sd'&' - | tr -d '\n' > "$T.q"
+        api paths-info
         curl -sf -m 60 -H @"$H" --data-binary @"$T.q" -H 'Content-Type: application/x-www-form-urlencoded' "$API/paths-info/main" |
-            grep -o '"path": *"[^"]*"' | sed 's/"path": *"//; s/"$//'
-        rm -f "$f"
+            grep -o '"path": *"[^"]*"' | sed 's/"path": *"//; s/"$//' > "$T.ph" || { rm -f "$f"; continue; }
+        cat "$T.ph"; cat "$T.ph" >> "$D/remote"
+        grep -vFxf "$T.ph" "$f" | sed "s/^/$now /" >> "$D/absent"
+        rm -f "$f" "$T.ph"
     done
-}
-# (an LFS object up: batch, PUT, verify; nothing when HF has it already) -> "oid size" on stdout
-lfsput() {
-    sz=$(wc -c < "$1") oid=$(sha256sum "$1" | cut -d' ' -f1)
-    j=$(curl -s -m 120 -H @"$H" -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' \
-        -d "{\"operation\":\"upload\",\"transfers\":[\"basic\"],\"hash_algo\":\"sha256\",\"objects\":[{\"oid\":\"$oid\",\"size\":$sz}]}" \
-        "$GIT.git/info/lfs/objects/batch") || return 1
-    href=$(printf '%s' "$j" | grep -o '"upload": *{ *"href": *"[^"]*"' | sed 's/.*"href": *"//; s/"$//')
-    if [ -n "$href" ]; then
-        curl -sf -m 3600 --retry 3 -X PUT -T "$1" "$href" -o /dev/null || return 1
-        vref=$(printf '%s' "$j" | grep -o '"verify": *{ *"href": *"[^"]*"' | sed 's/.*"href": *"//; s/"$//')
-        [ -z "$vref" ] || curl -sf -m 120 -H @"$H" -H 'Content-Type: application/vnd.git-lfs+json' \
-            -d "{\"oid\":\"$oid\",\"size\":$sz}" "$vref" -o /dev/null || return 1
-    fi
-    echo "$oid $sz"
+    [ "$(wc -l < "$D/absent")" -lt 100000 ] || { tail -n 20000 "$D/absent" > "$D/absent.t" && mv "$D/absent.t" "$D/absent"; }
 }
 # (a chunk's staged blobs ("PATH @b SHA") up, in 2 API calls: paths-info for which the repo lacks (those it has are
 # dropped: already in its tree), one LFS batch for them all; then each PUT to storage and, where asked, a verify. The
@@ -73,8 +70,11 @@ blobs() {
         z="$T.z.$h"; zstd -q -12 -T0 -c "$D/b/$h" > "$z" || return 1
         echo "$p $(sha256sum "$z" | cut -d' ' -f1) $(wc -c < "$z") $z" >> "$T.ob"
     done < "$T.bl"
-    if [ -s "$T.ob" ]; then
-        objs=$(awk '{ printf "%s{\"oid\":\"%s\",\"size\":%s}", (NR > 1 ? "," : ""), $2, $3 }' "$T.ob")
+    [ -s "$T.ob" ] && split -l 100 "$T.ob" "$T.ob."
+    for obf in "$T".ob.*; do
+        [ -s "$obf" ] || continue
+        objs=$(awk '{ printf "%s{\"oid\":\"%s\",\"size\":%s}", (NR > 1 ? "," : ""), $2, $3 }' "$obf")
+        api lfs-batch
         code=$(curl -s -m 120 -w '%{http_code}' -H @"$H" -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' \
             -d "{\"operation\":\"upload\",\"transfers\":[\"basic\"],\"hash_algo\":\"sha256\",\"objects\":[$objs]}" \
             "$GIT.git/info/lfs/objects/batch" -o "$T.lb")
@@ -87,27 +87,32 @@ blobs() {
             if [ -n "$href" ]; then
                 curl -sf -m 3600 --retry 3 -X PUT -T "$z" "$href" -o /dev/null || continue
                 vref=$(printf '%s' "$l" | grep -o '"verify": *{ *"href": *"[^"]*"' | sed 's/.*"href": *"//; s/"$//')
-                [ -z "$vref" ] || curl -sf -m 120 -H @"$H" -H 'Content-Type: application/vnd.git-lfs+json' \
-                    -d "{\"oid\":\"$oid\",\"size\":$sz}" "$vref" -o /dev/null || continue
+                [ -z "$vref" ] || { api lfs-verify; curl -sf -m 120 -H @"$H" -H 'Content-Type: application/vnd.git-lfs+json' \
+                    -d "{\"oid\":\"$oid\",\"size\":$sz}" "$vref" -o /dev/null; } || continue
             fi
             echo "$p $oid $sz" >> "$T.done"
-        done < "$T.ob"
-    fi
+        done < "$obf"
+        rm -f "$obf"
+    done
     # (the chunk rewritten: a blob sent or already there "PATH OID SIZE" (dropped when the repo has it); else left "@b")
     awk -v D="$T.done" 'BEGIN { while ((getline l < D) > 0) { split(l, f, " "); s[f[1]] = l } }
         $2 == "@b" && ($1 in s) { if (s[$1] != $1) print s[$1]; next } { print }' "$1" > "$1.n" && mv "$1.n" "$1"
-    rm -f "$T".z.* "$T.ob" "$T.bl" "$T.have" "$T.done" "$T.lb" "$T.lo"
+    rm -f "$T".z.* "$T".ob* "$T.bl" "$T.have" "$T.done" "$T.lb" "$T.lo"
     grep -q ' @b ' "$1" && return 1
     return 0
 }
 # (one commit of every pending path; the pending list taken by rename, so concurrent puts start a new one)
 flush() {
     [ -n "$R" ] && [ -s "$D/pending" ] || return 0
+    # (one uploader at a time: a flush running already takes what is pending next; HF's 128 commits an hour are shared)
+    if command -v flock > /dev/null; then exec 7> "$D/flush.lock"; flock -n 7 || return 0; fi
     mv "$D/pending" "$T.c" 2>/dev/null || return 0
     # (each path once, the last write winning; then commits of COORD_CACHE_CHUNK paths (100): one commit of a build's
     # ~400 took over 10 min and could time out whole - a chunk that fails goes back to pending alone)
     awk '{ l[$1] = $0; if (!($1 in o)) { o[$1] = ++n; k[n] = $1 } } END { for (i = 1; i <= n; i++) print l[k[i]] }' "$T.c" > "$T.u"
-    split -l "${COORD_CACHE_CHUNK:-100}" "$T.u" "$T.k" || return 1
+    # (one commit a flush: a commit holds many files - its blobs went up 100 an LFS batch; COORD_CACHE_CHUNK only bounds a
+    # commit's size (5000 paths))
+    split -l "${COORD_CACHE_CHUNK:-5000}" "$T.u" "$T.k" || return 1
     bad=0
     for ch in "$T".k*; do
         [ $bad = 429 ] || blobs "$ch" || { [ $? = 9 ] && bad=429; }
@@ -125,9 +130,9 @@ flush() {
         # which curl would sleep out - a 429 keeps everything left pending for the next flush, at once)
         if [ $bad = 429 ]; then cat "$ch" >> "$D/pending"
         else
-            code=$(curl -s -m 600 -w '%{http_code}' -H @"$H" -H 'Content-Type: application/x-ndjson' --data-binary @"$T.n" "$API/commit/main" -o "$T.r")
+            api commit; code=$(curl -s -m 600 -w '%{http_code}' -H @"$H" -H 'Content-Type: application/x-ndjson' --data-binary @"$T.n" "$API/commit/main" -o "$T.r")
             case $code in
-            2??) date +%s > "$D/last-commit"; grep ' @b ' "$ch" >> "$D/pending" ;;   # (blobs not sent: next flush)
+            2??) date +%s > "$D/last-commit"; grep -v ' @b ' "$ch" | cut -d' ' -f1 >> "$D/remote"; grep ' @b ' "$ch" >> "$D/pending" ;;   # (blobs not sent: next flush)
             429) cat "$ch" >> "$D/pending"; bad=429; echo "coord cache: HF's commit rate limit: $(cut -c1-120 "$T.r")" >&2 ;;
             *) cat "$ch" >> "$D/pending"; [ $bad = 0 ] && bad=1 ;;
             esac
@@ -176,5 +181,9 @@ put)
     fi
     [ $sub = b ] && echo "$h"; exit 0 ;;
 flush) flush ;;
-*) echo "usage: coord cache has [--key] | get [--key] K [FILE|-] | put [--key K] [FILE|-] | flush" >&2; exit 2 ;;
+calls)   # (HF API calls this cache made: the last 5 min, the last hour, by kind)
+    now=$(date +%s); touch "$D/api.log"
+    awk -v n=$now '{ if ($1 >= n - 300) f[$2]++; if ($1 >= n - 3600) h[$2]++ } END { for (k in h) printf "%-12s %6d / 5 min %7d / h\n", k, f[k], h[k] }' "$D/api.log"
+    [ "$(wc -l < "$D/api.log")" -lt 200000 ] || { tail -n 50000 "$D/api.log" > "$D/api.t" && mv "$D/api.t" "$D/api.log"; } ;;
+*) echo "usage: coord cache has [--key] | get [--key] K [FILE|-] | put [--key K] [FILE|-] | flush | calls" >&2; exit 2 ;;
 esac
