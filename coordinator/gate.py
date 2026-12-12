@@ -178,12 +178,13 @@ def controller(cfg, bid):
             jobs = []
             for l in lst.splitlines():
                 p = l.split()
-                if p: jobs.append((p[0], float(p[1]) if len(p) > 1 else 300, float(p[2]) if len(p) > 2 else 0))
+                if p: jobs.append((p[0], float(p[1]) if len(p) > 1 else 300, float(p[2]) if len(p) > 2 else 0,
+                                   p[3] if len(p) > 3 else g["where"]))   # (a 4th column: where the job runs, local | vast)
             jobs.sort(key=lambda j: -j[1])   # (longest first: they are submitted first, so placed first in their class)
             fac = float(gf.get("maxtime_factor", 4))
             c.execute("BEGIN IMMEDIATE")
-            for name, secs, gb in jobs:
-                spec = {"cmd": shlex.split(gf["run"]) + [name], "kind": g["kind"], "owner": f"gate-b{bid}", "where": g["where"],
+            for name, secs, gb, where in jobs:
+                spec = {"cmd": shlex.split(gf["run"]) + [name], "kind": g["kind"], "owner": f"gate-b{bid}", "where": where,
                         "repo": b["repo"], "sha": sha, "vars": vars_, "env": {}, "gpu": [], "ngpu": 1, "vram": gb,
                         "maxtime": int(secs * fac + 900), "files": fl, "cwd": None, "fetch": [], "secrets": gf.get("secrets", []),
                         "after": [], "arms": [], "gate": {"batch": bid, "job": name}}
