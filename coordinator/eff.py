@@ -111,6 +111,8 @@ def account(cfg, c, t0, t1, now=None):
                 m = next((x for x in iv if x[0] <= a + dt / 2 < x[1]), None)
                 if m and m[2] == "prep": ph = "prep"
                 elif m: ph = "job" if u is not None else "unknown"
+                elif s.get("_synth"):   # (intgate's record: before its first step booting, after its last tearing down)
+                    ph = "boot" if not iv or a < iv[0][0] else "down" if a >= max(x[1] for x in iv) else "idle"
                 elif u is None: ph = "down" if up else "boot"
                 else: ph = "idle"
             fb = (u or 0) / 100 if ph in ("job", "idle", "prep") else 0
@@ -158,18 +160,18 @@ def view(cfg, c, now=None):
 def backfill(cfg, c, since):
     """isamp from the web's older per-host samples (hist gpu.vast:N.util/.mem, coordinator instances only, while up),
     the rate from the instance's create.json: once, for the days before isamp existed"""
-    pre = cfg["vast"].get("label_prefix", "cq-"); have = {r["inst"] for r in c.execute("SELECT DISTINCT inst FROM isamp WHERE t >= ?", (since,))}
-    first = c.execute("SELECT min(t) t FROM isamp").fetchone()["t"] or time.time()
+    pre = cfg["vast"].get("label_prefix", "cq-")
+    first = {r["inst"]: r["t"] for r in c.execute("SELECT inst, min(t) t FROM isamp GROUP BY inst")}   # (only before each one's own)
     rows = {}
-    for r in c.execute("SELECT t, k, v FROM hist WHERE t >= ? AND t < ? AND k LIKE 'gpu.vast:%'", (since, first)):
+    for r in c.execute("SELECT t, k, v FROM hist WHERE t >= ? AND k LIKE 'gpu.vast:%'", (since,)):
         n, m = r["k"][len("gpu.vast:"):].rsplit(".", 1)
-        rows.setdefault((round(r["t"]), n), {})[m] = r["v"]
+        if r["t"] < first.get(pre + n, 1e18): rows.setdefault((round(r["t"]), n), {})[m] = r["v"]
     rate = {}
     for (t, n), v in rows.items():
         if n not in rate:
             try: rate[n] = json.load(open(os.path.join(cfg["state_dir"], "vast", n, "create.json"))).get("rate") or 0
             except (OSError, ValueError): rate[n] = 0
-    ins = [(t, pre + n, "running", rate[n], 1, v.get("util"), (v.get("mem") or 0) * 1024, None) for (t, n), v in sorted(rows.items()) if pre + n not in have]
+    ins = [(t, pre + n, "running", rate[n], 1, v.get("util"), (v.get("mem") or 0) * 1024, None) for (t, n), v in sorted(rows.items())]
     c.executemany("INSERT INTO isamp VALUES(?,?,?,?,?,?,?,?)", ins)
     return len(ins)
 
