@@ -12,6 +12,7 @@
       -g GPU,...   acceptable GPU names (vast's gpu_name, e.g. "RTX 5090")   -n N   GPUs (one box)   -M GB   min VRAM
       -t SECS      max run time (default 1800)        -d KEY   dedupe key     -a ID   after job ID (repeatable)
       -f FILE      a small file (<= 64 KB) shipped into the checkout         -F PATH  a file to fetch back (repeatable)
+      -T TAG       a host capability the job needs (repeatable): prof (GPU counters open), bar1-large, drv-NNN
       -S SECRET    a configured secret put on the instance for the job (ssh stdin, mode 600, deleted after)
       -A           every further `--` group is one arm of an A/B: arms run in turn on one host
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
@@ -70,6 +71,7 @@ def submit(a):
         elif x == "-a": spec["after"].append(int(v))
         elif x == "-F": spec["fetch"].append(v)
         elif x == "-S": spec["secrets"].append(v)
+        elif x == "-T": spec.setdefault("require", []).append(v)
         elif x in ("-e", "-v"): kk, vv = v.split("=", 1); spec["env" if x == "-e" else "vars"][kk] = vv
         elif x == "-f":
             if os.path.getsize(v) > 65536: sys.exit(f"coord: {v} is over 64 KB: put data on a fetchable URL")

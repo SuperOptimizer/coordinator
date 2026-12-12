@@ -92,6 +92,7 @@ def fits(cfg, s, h):
     if s.get("gpu") and info.get("gpu") not in s["gpu"]: return False
     if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
     if float(s.get("vram") or 0) * 1024 > float(info.get("gpu_ram") or 1e9): return False
+    if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
     return True
 
 def finish(cfg, c, j, rc, t0, t1, state=None):
@@ -231,7 +232,7 @@ def scale(cfg, c, want, vs):
     renting = sum(1 for h in vh if h["state"] == "renting")
     seen = set(); why = []
     for j, s in want:
-        shape = (tuple(s.get("gpu") or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0))
+        shape = (tuple(s.get("gpu") or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0), tuple(sorted(s.get("require") or ())))
         if shape in seen: continue   # (one rental per shape a pass: the next pass sees it renting)
         why.append(f"job {j['id']} ({s['kind']} {shape}): ")
         if any(fits(cfg, s, h) for h in vh): why[-1] += "a host fits"; continue   # (a host came up this pass: the next pass places the job there)
@@ -250,7 +251,8 @@ def scale(cfg, c, want, vs):
         while f"vast:q{k}" in names: k += 1
         name = f"q{k}"
         kd = cfg["kinds"].get(s["kind"], {})
-        want_ = {"gpu": s.get("gpu"), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile")}
+        want_ = {"gpu": s.get("gpu"), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
+                 "require": s.get("require") or []}
         os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
         try: os.remove(os.path.join(cfg["state_dir"], "vast", name, "ssh"))
         except FileNotFoundError: pass

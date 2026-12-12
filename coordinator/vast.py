@@ -112,7 +112,7 @@ class Vast:
         d = os.path.join(self.dir, name); os.makedirs(d, exist_ok=True)
         pk = open(os.path.expanduser(self.c["ssh_key"]) + ".pub").read().strip()
         bid = self.c["interruptible"] and not want.get("ondemand")
-        mine = {i.get("machine_id") for i in self.instances(all_labels=True)} | self.blacklist()
+        mine = {i.get("machine_id") for i in self.instances(all_labels=True)} | self.blacklist() | self.lacking(want.get("require") or [])
         tried = 0
         for o in self.search(want, bid):
             if o.get("machine_id") in mine: continue
@@ -133,10 +133,53 @@ class Vast:
                     "driver": o.get("driver_version"), "inet_down": o.get("inet_down"), "inet_up": o.get("inet_up")}
             json.dump(info, open(os.path.join(d, "create.json"), "w"))
             print(f"vast: {name} = instance {info['id']}: {o.get('gpu_name')} x{o.get('num_gpus')} ${o['_rate']:.3f}/h", file=sys.stderr)
-            if self.wait_ssh(name, info["id"], self.c["deploy_wait"]): return info
+            if self.wait_ssh(name, info["id"], self.c["deploy_wait"]):
+                info["tags"] = self.probe(name); self.remember(o.get("machine_id"), info["tags"])
+                json.dump(info, open(os.path.join(d, "create.json"), "w"))
+                if set(want.get("require") or []) <= set(info["tags"]): return info
+                print(f"vast: {name} lacks {sorted(set(want['require']) - set(info['tags']))} (tags {info['tags']}): destroyed, next offer", file=sys.stderr)
+                self.call("DELETE", f"instances/{info['id']}/"); continue
             print(f"vast: {name} not up in {self.c['deploy_wait']} s: destroyed, machine left out", file=sys.stderr)
             self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id"))
         raise RuntimeError("vast: no offer came up" if tried else "vast: no offer passes the filters")
+
+    PROBE = r"""a=$(sed -n 's/^RmProfilingAdminOnly: *//p' /proc/driver/nvidia/params 2>/dev/null)
+v=$(cat /sys/module/nvidia/version 2>/dev/null); b=
+for d in /sys/bus/pci/devices/*; do
+  [ "$(cat $d/vendor 2>/dev/null)" = 0x10de ] || continue
+  case $(cat $d/class) in 0x030[02]*) ;; *) continue ;; esac
+  set -- $(sed -n 2p $d/resource); b=$(( $2 - $1 + 1 )); break
+done
+echo "$a|$v|$b"
+"""
+
+    def probe(self, name):
+        """the host's capability tags: prof (GPU performance counters open: RmProfilingAdminOnly 0), bar1-256m (no
+        resizable BAR), drv-MAJOR."""
+        f = os.path.join(self.dir, name, "ssh")
+        import subprocess
+        try: out = subprocess.run(["sh", f, self.PROBE], capture_output=True, text=True, timeout=60,
+                                  stdin=subprocess.DEVNULL).stdout.strip().splitlines()[-1]
+        except Exception: return []
+        a, v, b = (out.split("|") + ["", "", ""])[:3]
+        tags = []
+        if a.strip() == "0": tags.append("prof")
+        if b.strip().isdigit() and int(b) <= 256 << 20: tags.append("bar1-256m")
+        if b.strip().isdigit() and int(b) > 256 << 20: tags.append("bar1-large")
+        if v.strip(): tags.append("drv-" + v.strip().split(".")[0])
+        return tags
+
+    def remember(self, machine, tags):   # (a machine's tags, for searches that require one: STATE/vast/machines.json)
+        p = os.path.join(self.dir, "machines.json")
+        try: m = json.load(open(p))
+        except Exception: m = {}
+        m[str(machine)] = {"tags": tags, "t": int(time.time())}
+        json.dump(m, open(p + ".t", "w")); os.replace(p + ".t", p)
+
+    def lacking(self, require):   # machines known to lack a required tag
+        try: m = json.load(open(os.path.join(self.dir, "machines.json")))
+        except Exception: return set()
+        return {int(k) for k, v in m.items() if k.isdigit() and not set(require) <= set(v["tags"])}
 
     def wait_ssh(self, name, iid, secs):
         t0 = time.time(); f = os.path.join(self.dir, name, "ssh")
