@@ -20,6 +20,8 @@
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
   coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools | heal SLOT
   coord note AGENT TEXT               an agent's status line (the dashboard's agents panel)
+  coord eff [--day YYYY-MM-DD | --days N] [--json]
+                                      GPU efficiency: GPU-busy h / billed h per instance and job, where the rest went
   coord cache has [--key] | get [--key] K [FILE|-] | put [--key K] [FILE|-] | flush
                                       microbuild's remote cache (MICROBUILD_REMOTE="coord cache"): a local layer and
                                       the site's private HF repo ([cache]); coordinator/cache.sh runs alone on an image
@@ -216,6 +218,8 @@ def main(a):
         for e, v in (("COORD_CACHE_DIR", k.get("dir")), ("COORD_CACHE_REPO", k.get("repo")), ("HF_TOKEN_FILE", k.get("token_file"))):
             if v and not env.get(e): env[e] = os.path.expanduser(v)
         os.execve("/bin/sh", ["sh", os.path.join(os.path.dirname(os.path.realpath(__file__)), "cache.sh")] + a[1:], env)
+    if a[0] == "eff":
+        from coordinator import eff; c = db(); eff.schema(c); return eff.cli(CFG, c, a[1:])
     f = {"submit": submit, "ls": ls, "status": status, "wait": lambda x: waitjobs([int(i) for i in x]), "logs": logs,
          "fetch": fetch, "cancel": cancel, "pools": pools, "heal": heal, "note": note, "daemon": lambda x: daemon(CFG)}.get(a[0])
     if not f: print(__doc__); return 2

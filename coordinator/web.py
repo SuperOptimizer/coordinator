@@ -108,6 +108,7 @@ def serve(cfg):
     threading.Thread(target=poller, args=(cfg,), daemon=True).start()
     from coordinator import insight
     insight.schema(db(cfg["state_dir"], write=True))
+    from coordinator import eff; eff.schema(db(cfg["state_dir"], write=True))
     threading.Thread(target=insight.poller, args=(cfg, CACHE), daemon=True).start()
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass

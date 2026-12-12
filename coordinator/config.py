@@ -35,6 +35,7 @@ DEFAULTS = {
     "secrets": {},   # NAME = {file, dest, format = "raw" | "bearer-header"}
     "web": {"port": 8765},
     "cache": {"dir": "", "repo": "", "token_file": ""},   # coord cache: local dir, private HF repo, the token's file
+    "eff": {"gate_logs": "", "pod_prefix": ""},   # coord eff: the gates' time.log glob, their pods' instance label prefix
     "runs": {"feeds": []},   # globs of JSON-lines run feeds the daemon ingests (runs.py)
 }
 

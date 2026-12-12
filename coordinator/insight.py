@@ -302,6 +302,14 @@ def instances(cfg):
         r.pop("_ssh", None)
         if r["status"] != "running": r["ssh"] = r["status"] or "loading"
     C["instances"] = out
+    from coordinator import eff   # (the efficiency samples: one row an instance a minute, 30 days)
+    with W, _try():
+        w = db(cfg["state_dir"], write=True); eff.record(w, out)
+        if time.time() - C.get("eff_pruned", 0) > 3600: C["eff_pruned"] = time.time(); eff.prune(w)
+
+def effview(cfg):
+    from coordinator import eff
+    C["eff"] = eff.view(cfg, db(cfg["state_dir"]))
 
 def poller(cfg, cache):
     t = {}; C["_cfg"] = cfg
@@ -310,7 +318,7 @@ def poller(cfg, cache):
         t[k] = time.time(); return True
     while True:
         for k, s, f in (("host", 15, lambda: host(cfg)), ("inst", 60, lambda: instances(cfg)), ("alerts", 60, lambda: alertcmds(cfg)),
-                        ("json", 30, lambda: jsonpanels(cfg)), ("land", 600, lambda: landings(cfg)), ("market", 900, lambda: market(cfg)),
+                        ("json", 30, lambda: jsonpanels(cfg)), ("land", 600, lambda: landings(cfg)), ("market", 900, lambda: market(cfg)), ("eff", 120, lambda: effview(cfg)),
                         ("spend", 60, lambda: sample_spend(cfg, cache.get("money"))), ("sample", 60, lambda: sample(cfg, cache))):
             if due(k, s):
                 try: f()
@@ -426,6 +434,11 @@ def alerts(cfg, st):
             A.append(["bad", f"vast instance {i['label']} is running unclaimed ({o.get('what', '?')}) at ${i['rate'] or 0:.3f}/h"])
         if i["status"] not in ("running", "loading", None):
             A.append(["bad", f"vast instance {i['label']} is {i['status']} (still billing its disk) ${i['rate'] or 0:.3f}/h"])
+    try:   # (a rented GPU under 20% for 10 min: paid for, not used)
+        from coordinator import eff
+        for r in eff.low_util(db(cfg["state_dir"]), T.get("lowgpu_min", 10), T.get("lowgpu_pct", 20), now):
+            A.append(["warn", f"vast instance {r['inst']}: GPU under {T.get('lowgpu_pct', 20)}% for {T.get('lowgpu_min', 10)} min (mean {r['av']:.0f}%) at ${r['rate'] or 0:.3f}/h"])
+    except Exception: pass
     m = st.get("money") or {}
     if m.get("caps"):
         if m.get("burn", 0) > m["caps"].get("total", 1e9): A.append(["bad", f"burn ${m['burn']:.2f}/h over the total cap ${m['caps']['total']:.2f}/h"])
@@ -466,5 +479,5 @@ def view(cfg, st):
         "kinds": {k: v["max_instances"] for k, v in cfg["kinds"].items() if "max_instances" in v}}
     st["silent_min"] = dict({"agent_silent_min": 60}, **cfg["web"].get("thresholds", {}))["agent_silent_min"]
     return {"alerts": alerts(cfg, st), "host": C["host"], "hist": hist, "instances": C["instances"], "notes_hist": nh, "spend": spend(cfg, st.get("money")), "gates": gates(cfg, c),
-            "landings": C["landings"], "market": C["market"], "prize": prize(cfg, c), "perf": perf(cfg, c),
+            "landings": C["landings"], "market": C["market"], "prize": prize(cfg, c), "perf": perf(cfg, c), "eff": C.get("eff"),
             "json": {k: v for k, v in C["json"].items()}}

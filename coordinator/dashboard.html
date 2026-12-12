@@ -155,6 +155,19 @@ function hbars(items, o = {}) {
     g += `<text x="${X(Math.max(it.v, it.ref || 0)) + 4}" y="${y + 12}">${f(it.v)}${o.unit || ""}${it.note ? " " + esc(it.note) : ""}</text>`; });
   return `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${g}</svg>`;
 }
+// stacked horizontal bars: rows [{label, vals {key: v}, tip}], keys [..] (slots in order), o {fmt, unit, total}
+function sbars(rows, keys, o = {}) {
+  if (!rows.length) return `<div class=mut>no data yet</div>`;
+  const W = o.w || 900, LW = o.lw || 170, rh = 18, H = rows.length * rh + 4, tot = r => keys.reduce((a, k) => a + (r.vals[k] || 0), 0);
+  const max = Math.max(...rows.map(tot)) || 1, X = v => v / max * (W - LW - 80), f = o.fmt || num;
+  let g = "";
+  rows.forEach((r, j) => { const y = j * rh + 2; let x = LW;
+    g += `<text x="${LW - 6}" y="${y + 12}" text-anchor="end">${esc(r.label.length > 26 ? r.label.slice(0, 25) + "…" : r.label)}</text>`;
+    keys.forEach((k, i) => { const v = r.vals[k] || 0; if (v <= 0) return; const w = X(v);
+      g += `<rect x="${x}" y="${y + 3}" width="${Math.max(w, 1)}" height="${rh - 7}" fill="${(o.colors || [])[i] || C(i)}" ${tip(`${r.label} · ${k}: ${f(v)}${o.unit || ""} (${(100 * v / tot(r)).toFixed(0)}%)` + (r.tip ? "\n" + r.tip : ""))}/>`; x += w; });
+    g += `<text x="${x + 4}" y="${y + 12}">${f(tot(r))}${o.unit || ""}${r.note ? " " + esc(r.note) : ""}</text>`; });
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${g}</svg>` + legend(keys.map((k, i) => [k, (o.colors || [])[i] || C(i)]));
+}
 // grouped bars: rows [{label, vals {key: v}}], keys [..] (slots in order)
 function gbars(rows, keys, o = {}) {
   if (!rows.length) return `<div class=mut>no data yet</div>`;
@@ -363,6 +376,27 @@ const SECS = [
        `<div class="mut" style="font-size:12px">providers: ${Object.entries(S.provider || {}).map(([k, v]) => `${esc(k)} $${(+v).toFixed(3)}/h`).join(" · ")}</div>` +
        raw("spend", table(["purpose", "spent (sampled)", "now $/h", "cap"], Object.entries(S.cumulative || {}).map(([k, v]) => [esc(k), "$" + v.toFixed(2), fx(((ser[k] || []).slice(-1)[0] || [0, 0])[1], 3), m.caps ? m.caps[k] ?? "" : ""]))); },
    /burn|cap \$|budget/],
+ ["eff", "GPU efficiency", s => { const E = s.eff || {}, T = E.today || {};
+     return T.billed ? `today ${(100 * (T.eff || 0)).toFixed(0)}% GPU-busy · $${(T.cost || 0).toFixed(2)} billed · $${(T.waste || 0).toFixed(2)} not on a busy GPU` : "no billed GPU time today"; },
+   s => { const E = s.eff || {}, T = E.today || {}, P = ["busy", "jobidle", "prep", "boot", "idle", "down", "unknown"], h = v => v / 3600;
+     const PN = {busy: "GPU busy", jobidle: "job, GPU idle", prep: "prep", boot: "boot", idle: "up, no job", down: "stopped / unreachable", unknown: "job, not sampled"};
+     const PC = ["var(--good)", "var(--warn)", C(1), C(2), C(4), "var(--crit)", "var(--grid)"];
+     if (!T.billed) return `<div class=mut>no billed GPU time today yet</div>`;
+     const e = T.eff || 0;
+     return `<div class="grid3"><div>${ring(e, statusc(1 - e), (100 * e).toFixed(0) + "%")} <span class="mut">GPU-busy hours / billed hours, today</span></div>` +
+         `<div><div class="mut" style="font-size:12px">GPU-busy / billed</div><div style="font-size:18px;font-weight:600">${h(T.busy).toFixed(2)} h / ${h(T.billed).toFixed(2)} h</div></div>` +
+         `<div><div class="mut" style="font-size:12px">billed / not on a busy GPU</div><div style="font-size:18px;font-weight:600">$${T.cost.toFixed(2)} / <span class="bad">$${T.waste.toFixed(2)}</span></div></div></div>` +
+       `<h3>Where today's billed time went, all instances</h3>` + sbars([{label: "all", vals: Object.fromEntries(P.map(p => [PN[p], h((T.ph || {})[p] || 0)]))}], P.map(p => PN[p]), {fmt: v => v.toFixed(2), unit: " h", colors: PC}) +
+       `<h3>Each instance today, by phase (hours)</h3>` + sbars((E.inst || []).map(i => ({label: i.name, vals: Object.fromEntries(P.map(p => [PN[p], h(i.ph[p] || 0)])),
+           note: `${i.billed ? (100 * i.busy / i.billed).toFixed(0) : 0}% · $${i.cost.toFixed(2)}`, tip: `$${i.rate.toFixed(3)}/h · $${i.waste.toFixed(2)} not on a busy GPU` + (i.synth ? "\n(a gate pod before sampling: intgate's record)" : "")})),
+           P.map(p => PN[p]), {fmt: v => v.toFixed(2), unit: " h", colors: PC}) +
+       `<div class="grid"><div><h3>Worst jobs today by $ not on a busy GPU</h3>${hbars((E.jobs || []).filter(j => j.waste != null).slice(0, 10).map(j => ({label: j.job, v: j.waste, c: "var(--warn)",
+           tip: `${j.job} on ${j.inst}\n${dur(j.s)} · GPU busy ${(100 * (j.frac || 0)).toFixed(0)}% · $${j.cost.toFixed(3)}` + (j.per_busy_h ? ` · $${j.per_busy_h.toFixed(2)} per GPU-busy h` : "")})), {fmt: v => "$" + v.toFixed(3), lw: 200})}</div>` +
+       `<div><h3>Efficiency per day (%), and $ not on a busy GPU</h3>${lines([{name: "efficiency %", pts: (E.trend || []).map(d => [d.day, 100 * (d.eff || 0)]), c: C(0)},
+           {name: "$ not on a busy GPU", pts: (E.trend || []).map(d => [d.day, d.waste]), c: "var(--crit)", dash: true}], {xtime: true, ymin0: true, yfmt: v => v.toFixed(0)})}</div></div>` +
+       raw("eff", table(["job", "instance", "time", "GPU busy", "$", "$ not busy", "$ / GPU-busy h"], (E.jobs || []).map(j => [esc(j.job), esc(j.inst), dur(j.s),
+           j.frac != null ? (100 * j.frac).toFixed(0) + "%" : "?", "$" + j.cost.toFixed(3), j.waste != null ? "$" + j.waste.toFixed(3) : "?", j.per_busy_h ? "$" + j.per_busy_h.toFixed(2) : "-"]))); },
+   /GPU under/],
  ["perf", "Perf", s => { const p = s.perf || []; return `${p.length} tracked runs with throughput` + ((s.json || {}).netperf ? " · gate step times" : ""); },
    s => { const J = s.json || {}, P = s.perf || [], np = J.netperf;
      const tp = hbars(P.filter(r => r.sps != null).map((r, i) => ({label: r.run, v: r.sps, c: C(1), tip: `${r.run} · ${r.gpu || r.host || ""}${r.ngpu ? " ×" + r.ngpu : ""}\n${fx(r.sps, 2)} samples/s · step ${fx(r.gpu_s, 3)} s${r.mvox_s ? " · " + fx(r.mvox_s, 1) + " Mvox/s" : ""}`})), {fmt: v => v.toFixed(2), unit: " /s"});
