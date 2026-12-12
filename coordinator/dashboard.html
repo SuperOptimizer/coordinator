@@ -2,190 +2,278 @@
 <html lang="en"><head><meta charset="utf-8"><title>coordinator</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-:root { --bg:#fbfbfa; --fg:#1d1d1b; --mut:#6b6b66; --line:#e3e2de; --ok:#2f7d4f; --bad:#b3362c; --run:#2a5fa8; --warn:#a8741a; }
-@media (prefers-color-scheme: dark) { :root { --bg:#161615; --fg:#e8e7e3; --mut:#9a9993; --line:#2e2d2a; --ok:#5fb37f; --bad:#e0685d; --run:#6a9be0; --warn:#d8a54a; } }
-body { background:var(--bg); color:var(--fg); font:13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin:0; padding:16px 20px; }
-h1 { font-size:15px; margin:0 0 12px; font-weight:600; } h2 { font-size:13px; margin:18px 0 6px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
-table { border-collapse:collapse; width:100%; } td, th { padding:3px 8px 3px 0; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; white-space:nowrap; }
-th { color:var(--mut); font-weight:500; } td.cmd { white-space:normal; max-width:520px; overflow-wrap:anywhere; }
-.done{color:var(--ok)} .failed,.lost{color:var(--bad)} .running,.busy{color:var(--run)} .queued,.renting{color:var(--warn)} .mut{color:var(--mut)}
-.grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap:0 28px; }
-.tiles { display:flex; gap:24px; flex-wrap:wrap; margin-bottom:4px; } .tile b { display:block; font-size:18px; font-weight:600; }
-pre { background:transparent; border:1px solid var(--line); padding:8px; overflow:auto; max-height:320px; margin:0; }
-svg { vertical-align:middle; }
-#alerts div { padding:4px 8px; margin:0 0 3px; border-left:3px solid var(--warn); } #alerts div.bad { border-color:var(--bad); color:var(--bad); }
-#alerts .clear { border-color:var(--ok); color:var(--ok); } .gauge { display:inline-block; width:140px; height:8px; border:1px solid var(--line); vertical-align:middle; }
-.gauge i { display:block; height:100%; background:var(--run); } .gauge i.hot { background:var(--bad); }
-details > summary { cursor:pointer; color:var(--mut); } .bar { display:inline-block; height:8px; background:var(--run); vertical-align:middle; }
+:root { --bg:#fbfbfa; --bg2:#f2f1ee; --fg:#1d1d1b; --mut:#6b6b66; --line:#e3e2de; --ok:#2f7d4f; --bad:#b3362c; --run:#2a5fa8; --warn:#a8741a; }
+@media (prefers-color-scheme: dark) { :root { --bg:#161615; --bg2:#1f1e1c; --fg:#e8e7e3; --mut:#9a9993; --line:#2e2d2a; --ok:#5fb37f; --bad:#e0685d; --run:#6a9be0; --warn:#d8a54a; } }
+* { box-sizing:border-box; }
+body { background:var(--bg); color:var(--fg); font:13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin:0; padding:0 16px 40px; }
+h3 { font-size:12px; margin:12px 0 4px; color:var(--mut); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+table { border-collapse:collapse; width:100%; } td, th { padding:3px 8px 3px 0; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+th { color:var(--mut); font-weight:500; white-space:nowrap; } td { overflow-wrap:anywhere; } td.n { white-space:nowrap; }
+.done{color:var(--ok)} .failed,.lost,.unhealthy{color:var(--bad)} .running,.busy{color:var(--run)} .queued,.renting{color:var(--warn)} .mut{color:var(--mut)}
+.grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap:0 24px; }
+.tiles { display:flex; gap:20px; flex-wrap:wrap; margin:4px 0; } .tile b { display:block; font-size:17px; font-weight:600; }
+pre { border:1px solid var(--line); padding:8px; overflow:auto; max-height:320px; margin:0; white-space:pre-wrap; }
+svg { vertical-align:middle; max-width:100%; } .bar { display:inline-block; height:8px; background:var(--run); vertical-align:middle; }
+.gauge { display:inline-block; width:120px; height:8px; border:1px solid var(--line); vertical-align:middle; } .gauge i { display:block; height:100%; background:var(--run); } .gauge i.hot { background:var(--bad); }
+/* the alerts bar: pinned, one line until clicked */
+#top { position:sticky; top:0; z-index:5; background:var(--bg); padding:8px 0 6px; border-bottom:1px solid var(--line); }
+#top .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; } #top h1 { font-size:14px; margin:0; font-weight:600; }
+#alerts { cursor:pointer; flex:1; min-width:0; } #alerts .one { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#alerts .n { font-weight:600; margin-right:8px; } #alerts.open .one { white-space:normal; }
+#alerts .a { padding:2px 8px; margin:2px 0; border-left:3px solid var(--warn); } #alerts .a.bad { border-color:var(--bad); color:var(--bad); } #alerts .clear { color:var(--ok); }
+button { font:inherit; background:var(--bg2); color:var(--fg); border:1px solid var(--line); padding:1px 8px; cursor:pointer; }
+/* sections */
+.sec { border:1px solid var(--line); margin:8px 0; background:var(--bg); } .sec.drag { opacity:.4; } .sec.over { border-color:var(--run); }
+.hd { display:flex; gap:10px; align-items:baseline; padding:6px 10px; cursor:pointer; background:var(--bg2); user-select:none; }
+.hd .t { font-weight:600; min-width:110px; } .hd .s { color:var(--mut); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; }
+.hd .grip { cursor:grab; color:var(--mut); } .hd .tw { width:1em; color:var(--mut); }
+.sec.hot > .hd { box-shadow: inset 3px 0 0 var(--bad); } .sec.hot > .hd .t { color:var(--bad); }
+.bd { padding:4px 10px 10px; overflow-x:auto; } .sec.closed > .bd { display:none; }
+details.sub { margin:6px 0; } details.sub > summary { cursor:pointer; color:var(--mut); }
 </style></head><body>
-<h1>coordinator <span id="age" class="mut"></span></h1>
-<div id="alerts"></div>
-<div class="tiles" id="prize"></div>
-<div class="grid"><div><h2>Milestones</h2><table id="milestones"></table></div><div><h2>Best checkpoint</h2><div id="best"></div></div></div>
-<div class="tiles" id="money"></div>
-<div class="grid">
- <div><h2>Jobs</h2><table id="jobs"></table></div>
- <div><h2>Machines</h2><table id="hosts"></table>
-      <h2>Agents</h2><table id="notes"></table>
-      <h2>Events</h2><table id="events"></table></div>
-</div>
-<div class="grid">
- <div><h2>Host health</h2><div id="hosth"></div></div>
- <div><h2>Spend</h2><div id="spend"></div></div>
-</div>
-<h2>Gates</h2><div id="gates"></div>
-<div class="grid"><div><h2>Landings</h2><div id="landings"></div></div><div><h2>Throughput (tracked runs)</h2><table id="perf"></table>
- <h2>vast market</h2><table id="market"></table></div></div>
-<div id="jsonp"></div>
-<h2>Experiments <span class="mut">(click to plot; several to compare)</span></h2><table id="tracked"></table>
-<div id="plots"></div>
-<h2>Run feeds</h2><table id="runs"></table>
-<div id="panels"></div>
+<div id="top"><div class="row"><h1>coordinator</h1><span id="age" class="mut"></span>
+ <div id="alerts" title="click to expand"></div>
+ <button id="openall">expand all</button><button id="closeall">collapse all</button></div></div>
+<div id="secs"></div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const dur = s => s == null ? "" : s < 90 ? Math.round(s) + "s" : s < 5400 ? Math.round(s / 60) + "m" : (s / 3600).toFixed(1) + "h";
+const dur = s => s == null ? "" : s < 90 ? Math.round(s) + "s" : s < 5400 ? Math.round(s / 60) + "m" : s < 172800 ? (s / 3600).toFixed(1) + "h" : (s / 86400).toFixed(0) + "d";
 const ago = (t, now) => t ? dur(now - t) : "";
+const gb = x => x == null ? "" : (+x).toFixed(x < 10 ? 1 : 0);
+const f = (x, d) => x == null ? "" : (+x).toFixed(d);
+const day = t => new Date(t * 1000).toISOString().slice(5, 16).replace("T", " ");
+const gauge = (v, max) => { const r = max ? Math.min(v / max, 1) : 0; return `<span class="gauge"><i class="${r > .9 ? "hot" : ""}" style="width:${(r * 100).toFixed(0)}%"></i></span>`; };
+const cls = st => /^(failed|FAIL|error|lost|unhealthy)$/.test(st) ? "failed" : /passed|landed|PASS|done/.test(st) ? "done" : /queued|renting/.test(st) ? "queued" : "running";
+function table(cols, rows) { return !rows.length ? "" : `<table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr>` + rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join("")}</tr>`).join("") + "</table>"; }
+const palette = ["#2a5fa8", "#c4572a", "#2f7d4f", "#8a4fb0", "#a8741a", "#3a8f9a"];
 function spark(pts) {
   const v = pts.filter(p => p[1] != null); if (v.length < 2) return "";
   const xs = v.map(p => p[0]), ys = v.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const W = 140, H = 24, d = v.map((p, i) => (i ? "L" : "M") + ((p[0] - x0) / ((x1 - x0) || 1) * W).toFixed(1) + "," + (H - (p[1] - y0) / ((y1 - y0) || 1) * H).toFixed(1)).join("");
+  const W = 120, H = 22, d = v.map((p, i) => (i ? "L" : "M") + ((p[0] - x0) / ((x1 - x0) || 1) * W).toFixed(1) + "," + (H - (p[1] - y0) / ((y1 - y0) || 1) * H).toFixed(1)).join("");
   return `<svg width="${W}" height="${H}"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
 }
-function render(s) {
-  const now = s.now; $("age").textContent = new Date(now * 1000).toLocaleTimeString();
-  const m = s.money;
-  $("money").innerHTML = !m ? "" : m.error ? `<div class="tile mut">money: ${esc(m.error)}</div>` :
-    `<div class="tile">credit<b>$${m.credit.toFixed(2)}</b></div><div class="tile">burn<b>$${m.burn.toFixed(3)}/h</b></div>` +
-    Object.entries(m.by_purpose).map(([k, v]) => `<div class="tile">${esc(k)}<b>$${v.toFixed(3)}</b><span class="mut">cap ${m.caps[k] ?? "-"}</span></div>`).join("") +
-    `<div class="tile">total cap<b>$${(m.caps.total ?? 0).toFixed(2)}/h</b></div>` +
-    (m.budget.dollars ? `<div class="tile">budget ${esc(m.budget.phase)}<b>$${m.budget.spent.toFixed(2)} / $${m.budget.dollars}</b><span class="mut">${(m.budget.frac * 100).toFixed(0)}%</span></div>` : "");
-  $("jobs").innerHTML = "<tr><th>id</th><th>state</th><th>owner</th><th>kind</th><th>host</th><th>time</th><th>eta</th><th>$</th><th>rc</th><th>command</th></tr>" +
-    s.jobs.map(j => { const run = j.started ? (j.ended || now) - j.started : null, wait = (j.started || now) - j.created;
-      const eta = j.state === "running" && j.maxtime ? "≤" + dur(Math.max(j.maxtime - run, 0)) : "";
-      return `<tr><td>${j.id}</td><td class="${j.state}">${j.state}</td><td>${esc(j.owner)}</td><td>${esc(j.kind)}</td><td>${esc(j.host || "-")}</td>` +
-        `<td>${j.started ? dur(run) : "<span class=mut>wait " + dur(wait) + "</span>"}</td><td class="mut">${eta}</td><td>${(j.cost || 0).toFixed(3)}</td>` +
-        `<td>${j.rc ?? ""}</td><td class="cmd">${esc(j.repo ? j.repo + "@" + j.sha + " " : "")}${esc(j.cmd)}</td></tr>`; }).join("");
-  $("hosts").innerHTML = "<tr><th>host</th><th>state</th><th>type</th><th>gpu util</th><th>mem</th><th>$/h</th><th>up</th><th>idle</th><th>job</th><th>preempt</th></tr>" +
-    s.hosts.map(h => { const g = h.gpu;
-      return `<tr><td>${esc(h.name)}</td><td class="${h.state}">${h.state}</td><td>${esc(h.type)}${h.ngpu > 1 ? " ×" + h.ngpu : ""}</td>` +
-        `<td>${g ? `<span class="bar" style="width:${g.util * 0.6}px"></span> ${g.util.toFixed(0)}%` : ""}</td>` +
-        `<td>${g ? (g.mem / 1024).toFixed(1) + "/" + (g.memtot / 1024).toFixed(0) + "G" : ""}</td><td>${h.rate ? h.rate.toFixed(3) : ""}</td>` +
-        `<td>${h.kind === "vast" ? ago(h.created, now) : ""}</td><td>${h.state === "idle" ? ago(h.used, now) : ""}</td><td>${h.job ?? ""}</td><td>${h.preempts || ""}</td></tr>`; }).join("") +
-    (s.load ? `<tr><td colspan="10" class="mut">load ${s.load.join(" ")}</td></tr>` : "");
-  $("notes").innerHTML = s.notes.map(n => `<tr><td>${esc(n.agent)}</td><td class="mut">${ago(n.t, now)}</td><td class="cmd">${esc(n.text)}</td></tr>`).join("");
-  $("events").innerHTML = s.events.slice(0, 25).map(e => `<tr><td class="mut">${ago(e.t, now)}</td><td>${e.job ?? ""}</td><td>${esc(e.host || "")}</td><td class="cmd">${esc(e.msg)}</td></tr>`).join("");
-  $("runs").innerHTML = !s.runs.length ? "" : "<tr><th>run</th><th>kind</th><th>host</th><th>step</th><th>loss</th><th></th><th>samples/s</th><th>ckpt</th><th>scores</th><th>last</th></tr>" +
-    s.runs.map(r => { const l = r.last || {};
-      return `<tr><td>${esc(r.run)}</td><td>${esc(r.kind)}</td><td>${esc(r.host)}</td><td>${l.step ?? ""}${l.of ? "/" + l.of : ""}</td>` +
-        `<td>${l.loss ? esc(Object.entries(l.loss).map(([k, v]) => k + " " + (+v).toPrecision(3)).join(" ")) : ""}</td><td>${spark(r.loss)}</td>` +
-        `<td>${l.sps ?? ""}</td><td class="cmd">${esc(r.ckpt || "")}</td><td class="cmd">${r.scores ? esc(JSON.stringify(r.scores)) : ""}</td>` +
-        `<td class="${r.end ? (r.end.event === "error" ? "failed" : "done") : ""}">${r.end ? esc(r.end.event) : ago(r.t, now)}</td></tr>`; }).join("");
-  $("tracked").innerHTML = !(s.tracked || []).length ? "" : "<tr><th></th><th>run</th><th>project</th><th>kind</th><th>state</th><th>step</th><th>loss</th><th>samples/s</th><th>last harness</th><th>parent</th><th>tags</th><th>updated</th></tr>" +
-    s.tracked.map(r => `<tr style="cursor:pointer" onclick="toggle('${esc(r.id)}')"><td>${sel.has(r.id) ? "●" : "○"}</td><td>${esc(r.id)}</td><td>${esc(r.project)}</td><td>${esc(r.kind)}</td>` +
-      `<td class="${r.state === "error" ? "failed" : r.state === "done" ? "done" : "running"}">${esc(r.state)}</td><td>${r.step ?? ""}</td><td>${r.loss == null ? "" : (+r.loss).toPrecision(4)}</td>` +
-      `<td>${r.sps ?? ""}</td><td class="cmd">${r.harness ? esc(Object.entries(r.harness.scores).map(([k, v]) => k + " " + (typeof v === "object" && v.auc != null ? (+v.auc).toFixed(3) : "")).join(" ")) : ""}</td>` +
-      `<td>${esc(r.parent || "")}</td><td>${esc(r.tags || "")}</td><td class="mut">${ago(r.updated, now)}</td></tr>`).join("");
-  extra(s);
-  $("panels").innerHTML = Object.entries(s.panels || {}).map(([k, v]) => `<h2>${esc(k)}</h2><pre>${esc(v)}</pre>`).join("");
-}
-const gb = x => x == null ? "" : (+x).toFixed(x < 10 ? 1 : 0);
-const gauge = (v, max) => { const f = max ? Math.min(v / max, 1) : 0; return `<span class="gauge"><i class="${f > .9 ? "hot" : ""}" style="width:${(f * 100).toFixed(0)}%"></i></span>`; };
-const day = t => new Date(t * 1000).toISOString().slice(5, 16).replace("T", " ");
-function table(cols, rows) { return `<table><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr>` + rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join("")}</tr>`).join("") + "</table>"; }
-function tplot(title, series, unit) {   // series {name: [[x, y]]}
-  const sets = Object.entries(series).map(([k, v]) => ({name: k, pts: v}));
-  return lineplot(title + (unit ? " (" + unit + ")" : ""), sets) + `<div class="mut">${sets.map((x, i) => `<span style="color:${palette[i % palette.length]}">■</span> ${esc(x.name)}`).join("  ")}</div>`;
-}
-const cls = st => st === "failed" || st === "FAIL" ? "failed" : /passed|landed|PASS/.test(st) ? "done" : "running";
-function extra(s) {
-  const now = s.now, A = s.alerts || [];
-  $("alerts").innerHTML = A.length ? A.map(a => `<div class="${a[0]}">${esc(a[1])}</div>`).join("") : `<div class="clear">no alerts</div>`;
-  const P = s.prize || {};
-  $("prize").innerHTML = (P.countdowns || []).map(c => { const d = (c.t - now) / 86400;
-    return `<div class="tile">${esc(c.name)}<b>${d >= 0 ? d.toFixed(1) + " days" : "passed"}</b><span class="mut">${new Date(c.t * 1000).toDateString()}</span></div>`; }).join("");
-  $("milestones").innerHTML = (P.milestones || []).map(m => `<tr><td>${esc(m.id)}</td><td class="cmd">${esc(m.name)}</td><td>${esc(m.date || "")}</td>` +
-    `<td class="${/done|met/.test(m.status || "") ? "done" : /late|miss|block/.test(m.status || "") ? "failed" : "queued"}">${esc(m.status || "")}</td></tr>`).join("");
-  const B = P.best;
-  $("best").innerHTML = !B ? "<span class=mut>none yet</span>" :
-    `<div><b>${(+B.value).toFixed(4)}</b> <span class="mut">${esc(B.expr)}</span></div><div>${esc(B.run)} step ${B.step ?? ""}</div><div class="cmd mut">${esc(B.ckpt)}</div>` +
-    table(["item", "scores"], Object.entries(B.scores || {}).map(([k, v]) => [esc(k), esc(typeof v === "object" ?
-      Object.entries(v).map(([a, b]) => a + " " + (typeof b === "number" ? b.toFixed(4) : b)).join("  ") : v)]));
-  const H = s.host || {};
-  $("hosth").innerHTML = !H.t ? "" :
-    `<div class="tiles"><div class="tile">cpu<b>${H.cpu ?? "-"}%</b><span class="mut">${H.ncpu} cores, load ${(H.load || []).join(" ")}</span></div>` +
-    (H.mem ? `<div class="tile">ram<b>${gb(H.mem.total_gb - H.mem.avail_gb)} / ${gb(H.mem.total_gb)} G</b></div>` : "") +
-    `<div class="tile">up<b>${dur(H.uptime_s)}</b></div></div>` +
-    table(["cgroup", "memory", ""], Object.entries(H.cgroups || {}).map(([k, v]) => [esc(k), `${gb(v.gb)} G${v.max_gb ? " of " + gb(v.max_gb) + " G" : ""}`, v.max_gb ? gauge(v.gb, v.max_gb) : ""])) +
-    table(["disk", "used", ""], Object.entries(H.disks || {}).map(([k, v]) => [esc(k), `${gb(v.total_gb - v.free_gb)} of ${gb(v.total_gb)} G`, gauge(v.total_gb - v.free_gb, v.total_gb)])) +
-    table(["gpu", "temp", "power", "sm/mem MHz", "util", "mem", "health", "xid"], (H.gpus || []).map(g => {
-      const hh = Object.values(H.health || {}).find(x => x.gpu === g.index);
-      return [g.index + " " + esc(g.name), (g.temp ?? "") + "°C", `${g.power ?? ""} / ${g.plimit ?? ""} W`, `${g.sm_mhz ?? ""} / ${g.mem_mhz ?? ""}`, (g.util ?? "") + "%",
-        `${gb((g.mem || 0) / 1024)} / ${gb((g.memtot || 0) / 1024)} G`,
-        hh ? (hh.ok ? `<span class=done>ok</span>` : `<span class=failed>${esc(hh.why)}</span>`) : "", hh ? Object.values(hh.xid || {}).join("") : ""]; }));
-  const S = s.spend;
-  $("spend").innerHTML = !S ? "" :
-    (S.gauges || []).map(g => `<div>${esc(g.name)} ${gauge(g.spent, g.dollars)} $${g.spent.toFixed(2)} of $${g.dollars}</div>`).join("") +
-    (S.projection ? `<div class="mut">at the current burn to ${esc(S.projection.end)} (${S.projection.hours.toFixed(0)} h): $${S.projection.dollars.toFixed(2)} more</div>` : "") +
-    table(["purpose", "spent (sampled)", "now $/h"], Object.entries(S.cumulative || {}).map(([k, v]) => [esc(k), "$" + v.toFixed(2), (+((S.series[k] || []).slice(-1)[0] || [0, 0])[1]).toFixed(3)])) +
-    table(["provider", "$/h"], Object.entries(S.provider || {}).map(([k, v]) => [esc(k), (+v).toFixed(3)])) +
-    tplot("$/h by purpose", S.series || {}, "");
-  const G = s.gates || {};
-  $("gates").innerHTML = table(["batch", "repo", "state", "when", "wall", "$", "commits", "other queue", "failed", "slowest"],
-      (G.ours || []).map(b => [b.id, esc(b.repo), `<span class="${cls(b.state)}">${esc(b.state)}</span>`, day(b.t), dur(b.wall), b.cost.toFixed(3),
-        esc(b.shas.map(x => x.slice(0, 8)).join(" ")),
-        b.other ? `<span class="${b.agree ? "done" : "failed"}">${esc(b.other)}${b.agree ? " (agrees)" : " (differs)"}</span>` : "",
-        `<span class="cmd">${esc(b.failed.join(" "))}</span>`, esc(b.slow.map(x => x[0] + " " + dur(x[1])).join(", "))])) +
-    ((G.other || []).length ? "<h2>gate queue (other)</h2>" + table(["when", "commits", "verdict", "wall", "$", "GB", "culprit", "warm", "failed", "slowest"],
-      G.other.slice().reverse().slice(0, 25).map(r => [day(r.t), esc((r.shas || []).map(x => x.slice(0, 8)).join(" ")),
-        `<span class="${cls(r.verdict)}">${esc(r.verdict)}</span>`, dur(r.wall), r.cost == null ? "" : (+r.cost).toFixed(3), r.gb ?? "",
-        esc(r.culprit || ""), r.warm == null ? "" : (r.warm * 100).toFixed(0) + "%",
-        `<span class="cmd">${esc((r.failed || []).join(" "))}</span>`, esc((r.slow || []).map(x => x[0] + " " + dur(x[1])).join(", "))])) : "");
-  const L = (s.landings || {}).repos || {};
-  $("landings").innerHTML = Object.entries(L).map(([n, cs], i) => `<details ${i === 0 ? "open" : ""}><summary>${esc(n)} <span class="mut">${cs[0] ? ago(cs[0].t, now) + " ago: " + esc(cs[0].subject.slice(0, 70)) : ""}</span></summary>` +
-    table(["sha", "when", "who", "subject", "lock"], cs.map(c => [esc(c.sha.slice(0, 8)), ago(c.t, now), esc(c.author), `<span class="cmd">${esc(c.subject)}</span>`, esc(c.lock || "")])) + "</details>").join("");
-  const f = (x, d) => x == null ? "" : x.toFixed(d);
-  $("perf").innerHTML = !(s.perf || []).length ? "" : "<tr><th>run</th><th>kind</th><th>gpu</th><th>n</th><th>samples/s</th><th>step s</th><th>Mvox/s</th></tr>" +
-    s.perf.map(r => `<tr><td>${esc(r.run)}</td><td>${esc(r.kind)}</td><td>${esc(r.gpu || r.host || "")}</td><td>${r.ngpu ?? ""}</td><td>${f(r.sps, 2)}</td><td>${f(r.gpu_s, 3)}</td><td>${f(r.mvox_s, 1)}</td></tr>`).join("");
-  const M = (s.market || {}).rows || {}, o3 = xs => (xs || []).map(o => `$${o.rate} <span class=mut>${o.tb}$/TB ${o.down}Mb ${esc(o.where)}</span>`).join("<br>");
-  $("market").innerHTML = !Object.keys(M).length ? "" : `<tr><th>shape</th><th>bid (cheapest 3)</th><th>n</th><th>on-demand</th><th>n</th></tr>` +
-    Object.values(M).map(r => `<tr><td>${esc(r.name)}</td><td>${o3(r.bid)}</td><td>${r.bid_n ?? ""}</td><td>${o3(r.ondemand)}</td><td>${r.ondemand_n ?? ""}</td></tr>`).join("") +
-    `<tr><td colspan=5 class=mut>as of ${ago(s.market.t, now)} ago</td></tr>`;
-  $("jsonp").innerHTML = Object.entries(s.json || {}).map(([n, v]) => `<h2>${esc(n)} <span class="mut">${v._t ? ago(v._t, now) + " ago" : ""}</span></h2>` +
-    (v.type === "table" ? table(v.cols || [], (v.rows || []).map(r => r.map(x => esc(typeof x === "number" ? +x.toPrecision(5) : x)))) :
-     v.type === "series" ? tplot("", v.series || {}, v.y) :
-     table(["", ""], Object.entries(v.items || {}).map(([k, x]) => [esc(k), esc(typeof x === "object" ? JSON.stringify(x) : x)])))).join("");
-}
-const sel = new Set(), palette = ["#2a5fa8", "#c4572a", "#2f7d4f", "#8a4fb0", "#a8741a", "#3a8f9a"];
-function toggle(id) { sel.has(id) ? sel.delete(id) : sel.add(id); plots(); }
 function lineplot(title, sets) {
   const all = sets.flatMap(s => s.pts).filter(p => p[1] != null && isFinite(p[1])); if (all.length < 2) return "";
   const xs = all.map(p => p[0]), ys = all.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const W = 360, H = 130, X = x => 40 + (x - x0) / ((x1 - x0) || 1) * (W - 50), Y = y => 10 + (1 - (y - y0) / ((y1 - y0) || 1)) * (H - 30);
+  const W = 340, H = 130, X = x => 40 + (x - x0) / ((x1 - x0) || 1) * (W - 50), Y = y => 10 + (1 - (y - y0) / ((y1 - y0) || 1)) * (H - 30);
+  const fx = x => x > 1e9 ? day(x) : x;
   const paths = sets.map((s, i) => `<path d="${s.pts.filter(p => p[1] != null).map((p, j) => (j ? "L" : "M") + X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join("")}" fill="none" stroke="${palette[i % palette.length]}" stroke-width="1.5"><title>${esc(s.name)}</title></path>`).join("");
-  return `<div style="display:inline-block;margin:0 18px 12px 0"><div class="mut">${esc(title)}</div><svg width="${W}" height="${H}">` +
+  return `<div style="display:inline-block;margin:0 14px 10px 0;max-width:100%"><div class="mut">${esc(title)}</div><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
     `<text x="0" y="14" font-size="10" fill="currentColor">${(+y1).toPrecision(3)}</text><text x="0" y="${H - 20}" font-size="10" fill="currentColor">${(+y0).toPrecision(3)}</text>` +
-    `<text x="40" y="${H - 4}" font-size="10" fill="currentColor">${x0 > 1e9 ? day(x0) : x0}</text><text x="${W - 70}" y="${H - 4}" font-size="10" fill="currentColor">${x1 > 1e9 ? day(x1) : x1}</text>${paths}</svg></div>`;
+    `<text x="40" y="${H - 4}" font-size="10" fill="currentColor">${fx(x0)}</text><text x="${W - 80}" y="${H - 4}" font-size="10" fill="currentColor">${fx(x1)}</text>${paths}</svg></div>`;
 }
-async function plots() {
-  const ids = [...sel]; if (!ids.length) { $("plots").innerHTML = ""; return; }
-  const rs = await Promise.all(ids.map(id => fetch("/api/run?id=" + encodeURIComponent(id)).then(r => r.json())));
-  const keys = [...new Set(rs.flatMap(r => Object.keys(r.series || {})))].sort();
-  let h = `<div class="mut">${rs.map((r, i) => `<span style="color:${palette[i % palette.length]}">■</span> ${esc(r.id)}`).join("  ")}</div>`;
-  h += keys.map(k => lineplot(k, rs.map(r => ({name: r.id, pts: (r.series || {})[k] || []})))).join("");
-  for (const r of rs) {
-    if (!(r.harness || []).length) continue;
-    const items = [...new Set(r.harness.flatMap(x => Object.keys(x.scores)))].sort();
-    const cols = [...new Set(r.harness.flatMap(x => Object.values(x.scores).flatMap(v => typeof v === "object" ? Object.keys(v) : [])))].filter(c => c !== "k").sort();
-    h += `<h2>harness: ${esc(r.id)}</h2><table><tr><th>step</th><th>checkpoint</th>${items.map(it => cols.map(c => `<th>${esc(it)}.${esc(c)}</th>`).join("")).join("")}</tr>` +
-      r.harness.map(x => `<tr><td>${x.step ?? ""}</td><td class="cmd">${esc(x.ckpt)}</td>${items.map(it => cols.map(c => { const v = (x.scores[it] || {})[c]; return `<td>${typeof v === "number" ? v.toFixed(4) : ""}</td>`; }).join("")).join("")}</tr>`).join("") + "</table>";
-    h += `<details><summary class="mut">config, shas, data, artifacts: ${esc(r.id)}</summary><pre>${esc(JSON.stringify({parent: r.parent, lock: r.lock, shas: r.shas, data: r.data, config: r.config, jobs: r.jobs, artifacts: r.artifacts, notes: r.notes}, null, 1))}</pre></details>`;
+function tplot(title, series, unit) {
+  const sets = Object.entries(series).map(([k, v]) => ({name: k, pts: v}));
+  return lineplot(title + (unit ? " (" + unit + ")" : ""), sets) + `<div class="mut">${sets.map((x, i) => `<span style="color:${palette[i % palette.length]}">■</span> ${esc(x.name)}`).join("  ")}</div>`;
+}
+function jsonpanel(v) {
+  return v.type === "table" ? table(v.cols || [], (v.rows || []).map(r => r.map(x => esc(typeof x === "number" ? +x.toPrecision(5) : x)))) + (v.note ? `<div class="mut">${esc(v.note)}</div>` : "") :
+    v.type === "series" ? tplot("", v.series || {}, v.y) :
+    table(["", ""], Object.entries(v.items || {}).map(([k, x]) => [esc(k), esc(typeof x === "object" ? JSON.stringify(x) : x)]));
+}
+
+// ---- persisted state: open/closed sections, nested <details>, order
+const LS = k => { try { return JSON.parse(localStorage.getItem("coord." + k)); } catch (e) { return null; } };
+const SV = (k, v) => { try { localStorage.setItem("coord." + k, JSON.stringify(v)); } catch (e) {} };
+const open = LS("open") || {prize: true, machines: true, jobs: true}, subs = LS("subs") || {};
+// a nested sub-window: <details> whose open state is kept across renders and reloads
+function sub(key, title, body) {
+  return `<details class="sub" data-k="${esc(key)}" ${subs[key] ? "open" : ""}><summary>${title}</summary>${body}</details>`;
+}
+document.addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.k; if (k) { subs[k] = e.target.open; SV("subs", subs); } }, true);
+
+// ---- the sections: [id, title, summary(s), body(s), alert match]
+const S = {};
+const SECS = [
+  ["prize", "Prize", s => { const P = s.prize || {}, now = s.now;
+      const ms = (P.milestones || []).find(m => m.status === "now") || (P.milestones || []).find(m => !/done|met|past/.test(m.status || ""));
+      const c = (P.countdowns || [])[0], B = P.best;
+      return [ms ? ms.id + " " + ms.name : "", c ? ((c.t - now) / 86400).toFixed(0) + "d to " + new Date(c.t * 1000).toDateString().slice(4, 10) : "",
+              B ? "best " + B.expr.replace(/mean\(|\)|\.auc/g, "") + " " + (+B.value).toFixed(3) : "no harness yet"].filter(x => x).join(" · "); },
+    s => { const P = s.prize || {}, now = s.now, B = P.best;
+      return `<div class="tiles">${(P.countdowns || []).map(c => { const d = (c.t - now) / 86400;
+          return `<div class="tile">${esc(c.name)}<b>${d >= 0 ? d.toFixed(1) + " days" : "passed"}</b><span class="mut">${new Date(c.t * 1000).toDateString()}</span></div>`; }).join("")}</div>` +
+        `<div class="grid"><div><h3>Milestones</h3>${table(["", "milestone", "dates", "status"], (P.milestones || []).map(m => [esc(m.id), esc(m.name), `<span class=n>${esc(m.date || "")}</span>`,
+            `<span class="${/done|met/.test(m.status || "") ? "done" : /late|miss|block|past/.test(m.status || "") ? "failed" : m.status === "now" ? "running" : "mut"}">${esc(m.status || "")}</span>`]))}</div>` +
+        `<div><h3>Best checkpoint</h3>${!B ? "<span class=mut>none yet</span>" : `<div><b>${(+B.value).toFixed(4)}</b> <span class="mut">${esc(B.expr)}</span></div><div>${esc(B.run)} step ${B.step ?? ""}</div><div class="mut">${esc(B.ckpt)}</div>` +
+          table(["item", "scores"], Object.entries(B.scores || {}).map(([k, v]) => [esc(k), esc(typeof v === "object" ? Object.entries(v).map(([a, b]) => a + " " + (typeof b === "number" ? b.toFixed(4) : b)).join("  ") : v)]))}</div></div>`; },
+    /^$/],
+  ["machines", "Machines", s => { const loc = s.hosts.filter(h => h.kind === "local" && h.type !== "cpu"), v = s.hosts.filter(h => h.kind === "vast" && /idle|busy/.test(h.state));
+      const m = s.money || {};
+      return `desk ${loc.filter(h => h.state !== "unhealthy").length}/${loc.length} healthy · vast ${v.length} up` + (m.burn != null ? ` · $${m.burn.toFixed(2)}/h` : ""); },
+    s => { const now = s.now, H = s.host || {};
+      return table(["host", "state", "type", "gpu util", "mem", "$/h", "up", "idle", "job"], s.hosts.map(h => { const g = h.gpu;
+          return [esc(h.name), `<span class="${cls(h.state)}">${esc(h.state)}</span>${h.health && h.state === "unhealthy" ? `<div class=failed>${esc(h.health)}</div>` : ""}`,
+            esc(h.type) + (h.ngpu > 1 ? " ×" + h.ngpu : ""), g ? `<span class="bar" style="width:${g.util * 0.5}px"></span> ${g.util.toFixed(0)}%` : "",
+            g ? (g.mem / 1024).toFixed(1) + "/" + (g.memtot / 1024).toFixed(0) + "G" : "", h.rate ? h.rate.toFixed(3) : "",
+            h.kind === "vast" ? ago(h.created, now) : "", h.state === "idle" ? ago(h.used, now) : "", h.job ?? ""]; })) +
+        sub("host", `this host: cpu ${H.cpu ?? "-"}% · load ${(H.load || []).join(" ")} · ram ${H.mem ? gb(H.mem.total_gb - H.mem.avail_gb) + "/" + gb(H.mem.total_gb) + "G" : ""} · up ${dur(H.uptime_s)}`,
+          table(["gpu", "temp", "power", "sm/mem MHz", "util", "mem", "health", "xid"], (H.gpus || []).map(g => { const hh = Object.values(H.health || {}).find(x => x.gpu === g.index);
+            return [g.index + " " + esc(g.name), (g.temp ?? "") + "°C", `${g.power ?? ""}/${g.plimit ?? ""} W`, `${g.sm_mhz ?? ""}/${g.mem_mhz ?? ""}`, (g.util ?? "") + "%",
+              `${gb((g.mem || 0) / 1024)}/${gb((g.memtot || 0) / 1024)} G`, hh ? (hh.ok ? `<span class=done>ok</span>` : `<span class=failed>${esc(hh.why)}</span>`) : "", hh ? Object.values(hh.xid || {}).join("") : ""]; })) +
+          table(["cgroup", "memory", ""], Object.entries(H.cgroups || {}).map(([k, v]) => [esc(k), `${gb(v.gb)} G${v.max_gb ? " of " + gb(v.max_gb) + " G" : ""}`, v.max_gb ? gauge(v.gb, v.max_gb) : ""])) +
+          table(["disk", "used", ""], Object.entries(H.disks || {}).map(([k, v]) => [esc(k), `${gb(v.total_gb - v.free_gb)} of ${gb(v.total_gb)} G`, gauge(v.total_gb - v.free_gb, v.total_gb)]))); },
+    /GPU|slot|D state|instance|vast:|unhealthy|Xid|RunPod/],
+  ["jobs", "Jobs", s => { const c = k => s.jobs.filter(j => j.state === k).length; return `${c("running")} running · ${c("queued")} queued · ${c("failed")} failed (24h) · ${c("done")} done`; },
+    s => { const now = s.now;
+      return table(["id", "state", "owner", "kind", "host", "time", "eta", "$", "rc", "command"], s.jobs.slice(0, 80).map(j => { const run = j.started ? (j.ended || now) - j.started : null, wait = (j.started || now) - j.created;
+        return [j.id, `<span class="${cls(j.state)}">${j.state}</span>`, esc(j.owner), esc(j.kind), esc(j.host || "-"),
+          `<span class=n>${j.started ? dur(run) : "<span class=mut>wait " + dur(wait) + "</span>"}</span>`, j.state === "running" && j.maxtime ? "≤" + dur(Math.max(j.maxtime - run, 0)) : "",
+          (j.cost || 0).toFixed(3), j.rc ?? "", esc(j.repo ? j.repo + "@" + j.sha + " " : "") + esc(j.cmd)]; })); },
+    /^job |queued \d+ min/],
+  ["gates", "Gates", s => { const G = s.gates || {}, o = (G.other || []).slice(-1)[0], b = (G.ours || [])[0];
+      const ag = (G.ours || []).filter(x => x.agree != null);
+      return [o ? `queue: ${o.verdict} ${(o.shas || []).length} commit(s) ${ago(o.t, s.now)} ago` : "", b ? `coord b${b.id} ${b.state}` : "",
+              ag.length ? `agree ${ag.filter(x => x.agree).length}/${ag.length}` : ""].filter(x => x).join(" · "); },
+    s => { const G = s.gates || {};
+      return sub("gates-other", "gate queue: last 25 batches", table(["when", "commits", "verdict", "wall", "$", "GB", "culprit", "failed", "slowest"],
+          (G.other || []).slice().reverse().slice(0, 25).map(r => [`<span class=n>${day(r.t)}</span>`, esc((r.shas || []).map(x => x.slice(0, 8)).join(" ")),
+            `<span class="${cls(r.verdict)}">${esc(r.verdict)}</span>`, dur(r.wall), r.cost == null ? "" : (+r.cost).toFixed(3), r.gb ?? "", esc(r.culprit || ""),
+            esc((r.failed || []).join(" ")), esc((r.slow || []).map(x => x[0] + " " + dur(x[1])).join(", "))]))) +
+        sub("gates-ours", "coordinator gate batches (shadow until the cutover)", table(["batch", "repo", "state", "when", "wall", "$", "commits", "vs queue", "failed", "slowest"],
+          (G.ours || []).map(b => [b.id, esc(b.repo), `<span class="${cls(b.state)}">${esc(b.state)}</span>`, `<span class=n>${day(b.t)}</span>`, dur(b.wall), b.cost.toFixed(3),
+            esc(b.shas.map(x => x.slice(0, 8)).join(" ")), b.other ? `<span class="${b.agree ? "done" : "failed"}">${esc(b.other)}${b.agree ? " (agrees)" : " (differs)"}</span>` : "",
+            esc(b.failed.join(" ")), esc(b.slow.map(x => x[0] + " " + dur(x[1])).join(", "))]))); },
+    /gate/],
+  ["experiments", "Experiments", s => { const t = s.tracked || [], r = t.filter(x => x.state === "running").length; return `${t.length} runs · ${r} running` + (s.runs.length ? ` · ${s.runs.length} feeds` : ""); },
+    s => { const now = s.now;
+      return `<div class="mut">click a run to plot it (several: compared)</div>` +
+        table(["", "run", "project", "kind", "state", "step", "loss", "samples/s", "last harness", "parent", "updated"], (s.tracked || []).map(r =>
+          [`<span style="cursor:pointer" data-run="${esc(r.id)}">${sel.has(r.id) ? "●" : "○"}</span>`, `<span style="cursor:pointer" data-run="${esc(r.id)}">${esc(r.id)}</span>`, esc(r.project), esc(r.kind),
+           `<span class="${cls(r.state === "error" ? "failed" : r.state)}">${esc(r.state)}</span>`, r.step ?? "", r.loss == null ? "" : (+r.loss).toPrecision(4), r.sps ?? "",
+           r.harness ? esc(Object.entries(r.harness.scores).map(([k, v]) => k + " " + (typeof v === "object" && v.auc != null ? (+v.auc).toFixed(3) : "")).join(" ")) : "",
+           esc(r.parent || ""), ago(r.updated, now)])) +
+        `<div id="plots">${plotsHTML}</div>` +
+        sub("feeds", `run feeds (${s.runs.length})`, table(["run", "kind", "host", "step", "loss", "", "samples/s", "ckpt", "last"], s.runs.map(r => { const l = r.last || {};
+          return [esc(r.run), esc(r.kind), esc(r.host), (l.step ?? "") + (l.of ? "/" + l.of : ""), l.loss ? esc(Object.entries(l.loss).map(([k, v]) => k + " " + (+v).toPrecision(3)).join(" ")) : "",
+            spark(r.loss), l.sps ?? "", esc(r.ckpt || ""), `<span class="${r.end ? (r.end.event === "error" ? "failed" : "done") : ""}">${r.end ? esc(r.end.event) : ago(r.t, now)}</span>`]; }))); },
+    /^$/],
+  ["spend", "Spend", s => { const m = s.money || {}, g = ((s.spend || {}).gauges || [])[0];
+      return m.error ? "money: " + m.error : m.credit == null ? "" : `$${m.burn.toFixed(2)}/h · credit $${m.credit.toFixed(2)}` + (g ? ` · ${g.name} $${g.spent.toFixed(2)} of $${g.dollars}` : ""); },
+    s => { const m = s.money || {}, S = s.spend || {};
+      return (m.credit == null ? "" : `<div class="tiles"><div class="tile">credit<b>$${m.credit.toFixed(2)}</b></div><div class="tile">burn<b>$${m.burn.toFixed(3)}/h</b><span class="mut">cap ${(m.caps.total ?? 0).toFixed(2)}</span></div>` +
+          Object.entries(m.by_purpose).map(([k, v]) => `<div class="tile">${esc(k)}<b>$${v.toFixed(3)}</b><span class="mut">cap ${m.caps[k] ?? "-"}</span></div>`).join("") + "</div>") +
+        (S.gauges || []).map(g => `<div>${esc(g.name)} ${gauge(g.spent, g.dollars)} $${g.spent.toFixed(2)} of $${g.dollars}</div>`).join("") +
+        (S.projection ? `<div class="mut">at the current burn to ${esc(S.projection.end)} (${S.projection.hours.toFixed(0)} h): $${S.projection.dollars.toFixed(2)} more</div>` : "") +
+        `<div class="grid"><div>${table(["purpose", "spent (sampled)", "now $/h"], Object.entries(S.cumulative || {}).map(([k, v]) => [esc(k), "$" + v.toFixed(2), (+((S.series[k] || []).slice(-1)[0] || [0, 0])[1]).toFixed(3)]))}` +
+        `${table(["provider", "$/h"], Object.entries(S.provider || {}).map(([k, v]) => [esc(k), (+v).toFixed(3)]))}</div><div>${tplot("$/h by purpose", S.series || {}, "")}</div></div>`; },
+    /burn|cap \$|budget/],
+  ["perf", "Perf", s => { const p = s.perf || []; return `${p.length} tracked runs with throughput` + (s.json && s.json.netperf ? " · gate step times" : ""); },
+    s => { const J = s.json || {};
+      return table(["run", "kind", "gpu", "n", "samples/s", "step s", "Mvox/s"], (s.perf || []).map(r => [esc(r.run), esc(r.kind), esc(r.gpu || r.host || ""), r.ngpu ?? "", f(r.sps, 2), f(r.gpu_s, 3), f(r.mvox_s, 1)])) +
+        ["winding", "mega_perf", "netperf"].filter(k => J[k]).map(k => sub("perf-" + k, `${k} <span class=mut>${ago(J[k]._t, s.now)} ago</span>`, jsonpanel(J[k]))).join(""); },
+    /^$/],
+  ["landings", "Landings", s => { const L = (s.landings || {}).repos || {}; let b = null;
+      for (const [n, cs] of Object.entries(L)) if (cs[0] && (!b || cs[0].t > b.t)) b = {...cs[0], n};
+      return b ? `latest: ${b.n} ${b.sha.slice(0, 8)} ${ago(b.t, s.now)} ago: ${b.subject}` : ""; },
+    s => { const L = (s.landings || {}).repos || {}, now = s.now;
+      return Object.entries(L).map(([n, cs]) => sub("land-" + n, `${esc(n)} <span class="mut">${cs[0] ? ago(cs[0].t, now) + " ago: " + esc(cs[0].subject.slice(0, 80)) : "(none)"}</span>`,
+        table(["sha", "when", "who", "subject", "lock"], cs.map(c => [esc(c.sha.slice(0, 8)), `<span class=n>${ago(c.t, now)}</span>`, esc(c.author), esc(c.subject), esc(c.lock || "")])))).join(""); },
+    /^$/],
+  ["market", "Market", s => { const M = (s.market || {}).rows || {};
+      return Object.values(M).map(r => `${r.name} ${r.bid && r.bid[0] ? "$" + r.bid[0].rate : "none"}`).join(" · "); },
+    s => { const M = (s.market || {}).rows || {}, o3 = xs => (xs || []).map(o => `$${o.rate} <span class=mut>${o.tb}$/TB ${o.down}Mb ${esc(o.where)}</span>`).join("<br>");
+      return table(["shape", "bid (cheapest 3)", "n", "on-demand", "n"], Object.values(M).map(r => [esc(r.name), o3(r.bid), r.bid_n ?? "", o3(r.ondemand), r.ondemand_n ?? ""])) +
+        (s.market && s.market.t ? `<div class=mut>as of ${ago(s.market.t, s.now)} ago; offers passing the pool's filters</div>` : ""); },
+    /^$/],
+  ["data", "Data", s => { const d = (s.json || {}).data; if (!d || !d.rows) return "";
+      const by = {}; d.rows.forEach(r => { if (typeof r[3] === "number") by[r[0]] = (by[r[0]] || 0) + r[3]; });
+      return Object.entries(by).map(([k, v]) => `${k} ${v.toFixed(2)} GB`).join(" · "); },
+    s => { const J = s.json || {};
+      return ["data", "microbuild"].filter(k => J[k]).map(k => `<h3>${k} <span class=mut>${ago(J[k]._t, s.now)} ago</span></h3>` + jsonpanel(J[k])).join("") +
+        Object.entries(J).filter(([k]) => !["data", "microbuild", "winding", "mega_perf", "netperf"].includes(k)).map(([k, v]) => sub("json-" + k, k, jsonpanel(v))).join(""); },
+    /^data|microbuild/],
+  ["agents", "Agents", s => { const n = s.notes || []; return `${n.length} agents` + (n[0] ? ` · last note ${ago(n[0].t, s.now)} ago` : "") + ` · ${s.events.length} events`; },
+    s => { const now = s.now;
+      return table(["agent", "", "note"], (s.notes || []).map(n => [esc(n.agent), `<span class=n>${ago(n.t, now)}</span>`, esc(n.text)])) +
+        sub("events", "events", table(["", "job", "host", "event"], s.events.slice(0, 40).map(e => [`<span class=n>${ago(e.t, now)}</span>`, e.job ?? "", esc(e.host || ""), esc(e.msg)]))) +
+        Object.entries(s.panels || {}).map(([k, v]) => sub("panel-" + k, esc(k), `<pre>${esc(v)}</pre>`)).join(""); },
+    /agent/],
+];
+
+// ---- build the sections once; renders replace only headers' summaries and bodies
+let order = LS("order") || [];
+order = order.filter(id => SECS.some(x => x[0] === id)).concat(SECS.map(x => x[0]).filter(id => !order.includes(id)));
+function build() {
+  $("secs").innerHTML = order.map(id => { const d = SECS.find(x => x[0] === id);
+    return `<div class="sec ${open[id] ? "" : "closed"}" id="sec-${id}" data-id="${id}"><div class="hd" draggable="true"><span class="tw">${open[id] ? "▾" : "▸"}</span>` +
+      `<span class="t">${d[1]}</span><span class="s"></span><span class="grip" title="drag to reorder">⋮⋮</span></div><div class="bd"></div></div>`; }).join("");
+  for (const id of order) S[id] = $("sec-" + id);
+}
+function setopen(id, v) { open[id] = v; SV("open", open); const e = S[id]; e.classList.toggle("closed", !v); e.querySelector(".tw").textContent = v ? "▾" : "▸"; if (v && last) renderOne(id, last); }
+$("secs").addEventListener("click", e => {
+  const r = e.target.closest("[data-run]"); if (r) { toggle(r.dataset.run); return; }
+  const h = e.target.closest(".hd"); if (!h || e.target.classList.contains("grip")) return;
+  const id = h.parentElement.dataset.id; setopen(id, !open[id]);
+});
+$("openall").onclick = () => order.forEach(id => setopen(id, true));
+$("closeall").onclick = () => order.forEach(id => setopen(id, false));
+$("alerts").onclick = () => { const a = $("alerts"); a.classList.toggle("open"); const m = a.querySelector(".more"); if (m) m.style.display = a.classList.contains("open") ? "" : "none"; };
+// drag to reorder (by the header), kept
+let dragid = null;
+$("secs").addEventListener("dragstart", e => { const s = e.target.closest(".sec"); if (!s) return; dragid = s.dataset.id; s.classList.add("drag"); e.dataTransfer.effectAllowed = "move"; });
+$("secs").addEventListener("dragend", e => { document.querySelectorAll(".sec").forEach(x => x.classList.remove("drag", "over")); dragid = null; });
+$("secs").addEventListener("dragover", e => { const s = e.target.closest(".sec"); if (!s || !dragid) return; e.preventDefault(); document.querySelectorAll(".sec").forEach(x => x.classList.toggle("over", x === s)); });
+$("secs").addEventListener("drop", e => { const s = e.target.closest(".sec"); if (!s || !dragid || s.dataset.id === dragid) return; e.preventDefault();
+  const a = $("sec-" + dragid), r = s.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+  s.parentElement.insertBefore(a, after ? s.nextSibling : s);
+  order = [...document.querySelectorAll(".sec")].map(x => x.dataset.id); SV("order", order); });
+
+// a body's HTML replaced only when it changed (nested <details> keep their state through `subs`; scroll is untouched)
+const shown = {};
+function renderOne(id, s) {
+  const d = SECS.find(x => x[0] === id), e = S[id];
+  let sm = ""; try { sm = d[2](s); } catch (x) { sm = "(" + x.message + ")"; }
+  e.querySelector(".s").textContent = sm;
+  if (!open[id]) return;
+  let h = ""; try { h = d[3](s); } catch (x) { h = `<span class=failed>${esc(x.message)}</span>`; }
+  if (shown[id] !== h) { shown[id] = h; e.querySelector(".bd").innerHTML = h; }
+}
+let last = null, seen = new Set(LS("seen") || []);
+function render(s) {
+  last = s; $("age").textContent = new Date(s.now * 1000).toLocaleTimeString();
+  const A = s.alerts || [];
+  $("alerts").innerHTML = !A.length ? `<div class="one clear">no alerts</div>` :
+    `<div class="one"><span class="n ${A.some(a => a[0] === "bad") ? "failed" : "queued"}">${A.length} alert${A.length > 1 ? "s" : ""}</span>${esc(A[0][1])}</div>` +
+    (A.length > 1 ? `<div class="more">${A.slice(1).map(a => `<div class="a ${a[0]}">${esc(a[1])}</div>`).join("")}</div>` : "");
+  $("alerts").querySelector(".more") && ($("alerts").querySelector(".more").style.display = $("alerts").classList.contains("open") ? "" : "none");
+  // a section with an alert not yet seen there: its header marked (not opened); opening it marks the alert seen
+  for (const d of SECS) {
+    const mine = A.filter(a => d[4].source !== "^$" && d[4].test(a[1])).map(a => a[1]);
+    const fresh = mine.filter(a => !seen.has(a));
+    if (open[d[0]]) mine.forEach(a => seen.add(a));
+    S[d[0]].classList.toggle("hot", fresh.length > 0 && !open[d[0]]);
+    S[d[0]].querySelector(".hd").title = mine.join("\n");
   }
-  $("plots").innerHTML = h;
+  SV("seen", [...seen].slice(-300));
+  for (const id of order) renderOne(id, s);
+}
+const sel = new Set(); let plotsHTML = "";
+function toggle(id) { sel.has(id) ? sel.delete(id) : sel.add(id); plots(); }
+async function plots() {
+  const ids = [...sel];
+  if (!ids.length) plotsHTML = ""; else {
+    const rs = await Promise.all(ids.map(id => fetch("/api/run?id=" + encodeURIComponent(id)).then(r => r.json())));
+    const keys = [...new Set(rs.flatMap(r => Object.keys(r.series || {})))].sort();
+    let h = `<div class="mut">${rs.map((r, i) => `<span style="color:${palette[i % palette.length]}">■</span> ${esc(r.id)}`).join("  ")}</div>`;
+    h += sub("plots-metrics", "metrics", keys.map(k => lineplot(k, rs.map(r => ({name: r.id, pts: (r.series || {})[k] || []})))).join(""));
+    for (const r of rs) {
+      if ((r.harness || []).length) {
+        const items = [...new Set(r.harness.flatMap(x => Object.keys(x.scores)))].sort();
+        const cols = [...new Set(r.harness.flatMap(x => Object.values(x.scores).flatMap(v => typeof v === "object" ? Object.keys(v) : [])))].filter(c => c !== "k").sort();
+        h += sub("harness-" + r.id, "harness: " + esc(r.id), `<table><tr><th>step</th><th>checkpoint</th>${items.map(it => cols.map(c => `<th>${esc(it)}.${esc(c)}</th>`).join("")).join("")}</tr>` +
+          r.harness.map(x => `<tr><td>${x.step ?? ""}</td><td>${esc(x.ckpt)}</td>${items.map(it => cols.map(c => { const v = (x.scores[it] || {})[c]; return `<td>${typeof v === "number" ? v.toFixed(4) : ""}</td>`; }).join("")).join("")}</tr>`).join("") + "</table>");
+      }
+      h += sub("cfg-" + r.id, "config, shas, data, artifacts: " + esc(r.id), `<pre>${esc(JSON.stringify({parent: r.parent, lock: r.lock, shas: r.shas, data: r.data, config: r.config, jobs: r.jobs, artifacts: r.artifacts, notes: r.notes}, null, 1))}</pre>`);
+    }
+    plotsHTML = h;
+  }
+  if (last) renderOne("experiments", last);
 }
 async function tick() {
   try { const r = await fetch("/api/state", {cache: "no-store"}); render(await r.json()); } catch (e) { $("age").textContent = "(offline)"; }
-  setTimeout(tick, 4000);
+  setTimeout(tick, 5000);
 }
-tick();
+build(); tick();
 </script></body></html>
