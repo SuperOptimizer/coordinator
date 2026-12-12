@@ -124,14 +124,18 @@ def host(cfg):
             st = open(f"/proc/{p}/stat").read(); s = st[st.rindex(")") + 2]
             if s != "D": continue
             if any("nvidia" in os.readlink(f"/proc/{p}/fd/{f}") for f in os.listdir(f"/proc/{p}/fd")):
-                ds.append({"pid": int(p), "cmd": open(f"/proc/{p}/cmdline").read().replace("\0", " ")[:100]})
+                try: wc = open(f"/proc/{p}/wchan").read().strip() or "?"
+                except Exception: wc = "?"
+                ds.append({"pid": int(p), "wchan": wc, "cmd": open(f"/proc/{p}/cmdline").read().replace("\0", " ")[:100]})
         except Exception: pass
-    # (only one held in D state across polls, over 10 s: a moment in D is ordinary - disk I/O, a context torn down at exit)
+    # (only a pid in D in 3 polls running and for 2 min: a moment in D is ordinary - disk I/O, a context torn down at
+    # exit; recon's brief I/O waits fired the alert at 10 s, 2026-12-11)
     seen = C.setdefault("dseen", {}); now = time.time()
     for k in list(seen):
         if k not in {d["pid"] for d in ds}: seen.pop(k)
-    for d in ds: seen.setdefault(d["pid"], now)
-    h["dstate"] = [dict(d, held_s=now - seen[d["pid"]]) for d in ds if now - seen[d["pid"]] > 10]
+    for d in ds: t0, n = seen.get(d["pid"], (now, 0)); seen[d["pid"]] = (t0, n + 1)
+    h["dstate"] = [dict(d, held_s=now - seen[d["pid"]][0], polls=seen[d["pid"]][1]) for d in ds
+                   if seen[d["pid"]][1] >= 3 and now - seen[d["pid"]][0] >= 120]
     try: h["health"] = json.load(open(os.path.join(cfg["state_dir"], "health.json")))
     except Exception: h["health"] = {}
     C["host"] = h
@@ -420,7 +424,7 @@ def alerts(cfg, st):
         if not r.get("ok"): A.append(["bad", f"{n} UNHEALTHY (preflight): {r.get('why')}"])
         for g, x in (r.get("xid") or {}).items():
             if x: A.append(["bad" if not r.get("ok") else "warn", f"GPU {g}: {x} NVRM Xid lines since boot"])
-    for d in h.get("dstate", []): A.append(["bad", f"pid {d['pid']} in D state with an NVIDIA device open: {d['cmd']}"])
+    for d in h.get("dstate", []): A.append(["bad", f"pid {d['pid']} in D state {d.get('held_s', 0) / 60:.0f} min ({d.get('polls', 0)} polls) with an NVIDIA device open, in {d.get('wchan', '?')}: {d['cmd']}"])
     for g in h.get("gpus", []):
         if g["idle_held_s"] > T["gpu_idle_min"] * 60:
             A.append(["warn", f"GPU {g['index']} at 0% for {g['idle_held_s'] / 60:.0f} min holding {g['mem'] / 1024:.1f} GB"])
