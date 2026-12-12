@@ -126,7 +126,7 @@ class Vast:
             r = self.call("PUT", f"asks/{o['id']}/", body)
             if not r.get("success") or not r.get("new_contract"):
                 if r.get("new_contract"): self.call("DELETE", f"instances/{r['new_contract']}/")   # (never left behind)
-                print(f"vast: offer {o['id']} refused", file=sys.stderr); continue
+                print(f"vast: offer {o['id']} refused", file=sys.stderr); self.unspend(name); continue
             info = {"id": r["new_contract"], "offer": o["id"], "rate": o["_rate"], "bid": bid, "t": int(time.time()),
                     "gpu": o.get("gpu_name"), "num_gpus": o.get("num_gpus"), "gpu_ram": o.get("gpu_ram"),
                     "pcie_bw": o.get("pcie_bw"), "gpu_lanes": o.get("gpu_lanes"), "machine": o.get("machine_id"),
@@ -138,9 +138,9 @@ class Vast:
                 json.dump(info, open(os.path.join(d, "create.json"), "w"))
                 if set(want.get("require") or []) <= set(info["tags"]): return info
                 print(f"vast: {name} lacks {sorted(set(want['require']) - set(info['tags']))} (tags {info['tags']}): destroyed, next offer", file=sys.stderr)
-                self.call("DELETE", f"instances/{info['id']}/"); continue
+                self.call("DELETE", f"instances/{info['id']}/"); self.unspend(name); continue
             print(f"vast: {name} not up in {self.c['deploy_wait']} s: destroyed, machine left out", file=sys.stderr)
-            self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id"))
+            self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id")); self.unspend(name)
         raise RuntimeError("vast: no offer came up" if tried else "vast: no offer passes the filters")
 
     PROBE = r"""a=$(sed -n 's/^RmProfilingAdminOnly: *//p' /proc/driver/nvidia/params 2>/dev/null)
@@ -247,6 +247,16 @@ echo "$a|$v|$b"
         if ok: open(os.path.join(self.dir, name + ".purpose"), "w").write(purpose)
         return ok, ("" if ok else f"spend: {purpose} +${rate:.3f}/h passes its cap ${cap:.2f}, the total ${caps['total']:.2f}, "
                     f"the credit, or the {ph} budget")
+
+    def unspend(self, name):
+        """a rental that did not come up: its approval leaves the ledger (it would count as live for 5 min, and three failed
+        tries in a row then refused the next under the cap)"""
+        import fcntl
+        lk = open(os.path.join(self.dir, "spend.lock"), "w"); fcntl.flock(lk, fcntl.LOCK_EX)
+        L = os.path.join(self.dir, "spend.ledger")
+        if not os.path.exists(L): return
+        keep = [l for l in open(L).read().splitlines() if not (len(l.split()) >= 4 and l.split()[3] == name)]
+        open(L, "w").write("".join(l + "\n" for l in keep))
 
     def purpose_of(self, name):
         try: return open(os.path.join(self.dir, name + ".purpose")).read().strip()
