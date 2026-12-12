@@ -17,6 +17,9 @@
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
   coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools
   coord note AGENT TEXT               an agent's status line (the dashboard's agents panel)
+  coord gate submit -r REPO -s SHA [-R SRC] [-v K=V] [--land|--shadow] | ls | wait gID...
+                                      gate a commit (merged with the queued others onto main; lands on a pass if the
+                                      site's [gates.REPO] land is on, else a shadow verdict only)
   coord daemon                        the scheduler (one per site; systemd --user)
   coord web                           the read-only dashboard on 127.0.0.1 (config [web] port)
 """
@@ -175,6 +178,8 @@ from coordinator.daemon import daemon   # noqa: E402
 
 def main(a):
     if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0 if a else 2
+    if a[0] == "gate":
+        from coordinator import gate; return gate.cli(CFG, a[1:])
     if a[0] == "web":
         from coordinator import web; return web.serve(CFG)
     f = {"submit": submit, "ls": ls, "status": status, "wait": lambda x: waitjobs([int(i) for i in x]), "logs": logs,

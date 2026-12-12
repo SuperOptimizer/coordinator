@@ -20,7 +20,7 @@ def write_runner(cfg, j, h):
     T = int(s["maxtime"])
     L = [f"# coordinator job {j['id']} on {h['name']}", "set -u", f"export COORD_JOB={j['id']}", "t0=$(date +%s)",
          f"exec > {q(jd)}/log 2>&1 < /dev/null"]
-    if h["kind"] == "local":
+    if h["kind"] == "local" and not s.get("repo"):
         p = cfg["local"][h["name"]]
         L += [f"cd {q(s.get('cwd') or out)} || exit 1", vars_ + envs]
         if p.get("lock"): L += [f"exec 9> {q(p['lock'])}", "flock -x 9"]
@@ -31,12 +31,20 @@ def write_runner(cfg, j, h):
             L += [f"timeout {T} {' '.join(q(x) for x in a)} || rc=$?"]
         for f in s.get("fetch", []):   # (the files to bring back: into out/, as from an instance)
             L += [f"mkdir -p {q(out)}/\"$(dirname {q(f)})\" && cp {q(f)} {q(out)}/{q(f)} || echo 'coord: no {f}'"]
-    else:
-        name = h["name"].split(":", 1)[1]
-        S = os.path.join(cfg["state_dir"], "vast", name, "ssh")
+    else:   # (an instance over ssh; or a local slot with a repo: the same steps, run here, in a checkout of the state dir)
         repo = cfg["repos"].get(s.get("repo") or "", {})
-        W = f"/root/w/{s.get('repo') or 'job'}-{(s.get('sha') or str(j['id']))[:12]}"
-        R = f"sh {q(S)}"
+        if h["kind"] == "local":
+            p = cfg["local"][h["name"]]
+            if p.get("lock"): L += [f"exec 9> {q(p['lock'])}", "flock -x 9"]
+            if "gpu" in p: L += [f"export CUDA_VISIBLE_DEVICES={int(p['gpu'])}"]
+            W = os.path.join(cfg["state_dir"], "w", f"{s.get('repo')}-{s['sha'][:12]}")
+            R = "sh -c"; s = dict(s, secrets=[])   # (a local job reads the site's files itself)
+            L += [f"mkdir -p {q(os.path.dirname(W))}", f"exec 8> {q(W)}.lock", "flock -x 8"]   # (one setup at a time)
+        else:
+            name = h["name"].split(":", 1)[1]
+            S = os.path.join(cfg["state_dir"], "vast", name, "ssh")
+            W = f"/root/w/{s.get('repo') or 'job'}-{(s.get('sha') or str(j['id']))[:12]}"
+            R = f"sh {q(S)}"
         dests = " ".join(q(cfg["secrets"][n]["dest"]) for n in s.get("secrets", []))
         L += [f"cd {q(out)} || exit 1", "rc=0",
               # (the secrets leave the instance however the runner ends)
@@ -49,12 +57,12 @@ def write_runner(cfg, j, h):
             else: L += [f"{R} \"umask 077; cat > {sc['dest']}\" < {q(f)} || exit 1"]
         pre = vars_.replace("\n", "; ")
         if s.get("repo"):
-            L += [f"{R} \"mkdir -p /root/w && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
+            L += [f"{R} \"mkdir -p {os.path.dirname(W)} && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
                   f"git fetch -q --depth 1 {repo['url']} {s['sha']} && git checkout -q FETCH_HEAD && cd / && mv {W}.t {W}; }}\""
                   " < /dev/null || { echo 'coord: the commit did not fetch (pushed?)'; rc=1; exit 1; }"]
             setup = repo.get("setup")
             if setup:
-                L += [f"{R} {q(f'cd {W} && {pre} [ -f .coord-ready ] || {{ ( {setup} ) > /root/w/setup.log 2>&1 && touch .coord-ready; }} || {{ tail -20 /root/w/setup.log; exit 1; }}')}"
+                L += [f"{R} {q(f'cd {W} && {pre} [ -f .coord-ready ] || {{ ( {setup} ) > {W}.setup.log 2>&1 && touch .coord-ready; }} || {{ tail -20 {W}.setup.log; exit 1; }}')}"
                       " < /dev/null || { echo 'coord: setup failed'; rc=1; exit 1; }"]
         else: L += [f"{R} 'mkdir -p {W}' < /dev/null"]
         for n in s.get("files", {}): L += [f"{R} 'cat > {W}/{os.path.basename(n)}' < {q(os.path.basename(n))}"]
@@ -253,7 +261,9 @@ def daemon(cfg):
                 try: vs = V.refresh(); last = time.time()
                 except Exception as e: print(f"coord: vast: {e}", flush=True)
             c.execute("BEGIN IMMEDIATE")
-            reap(cfg, c, vs); want = place(cfg, c); scale(cfg, c, want, vs)
+            reap(cfg, c, vs)
+            from coordinator import gate; gate.tick(cfg, c)
+            want = place(cfg, c); scale(cfg, c, want, vs)
             c.execute("COMMIT")
         except Exception as e:
             try: c.execute("ROLLBACK")
