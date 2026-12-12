@@ -37,6 +37,12 @@ label_prefix = "cq-"
 image = "ghcr.io/OWNER/IMAGE:TAG"             # an image whose entrypoint runs sshd with $PUBLIC_KEY
 max_instances = 3
 max_renting = 2
+# GPU choice. A job naming no GPU (-g/--gpu NAME, "5090" = "RTX 5090") runs on default_gpus, cheapest offer first, while its
+# memory (-M/--mem GB) fits cheap_gb; above that on any GPU the filters allow. --target (timing that decides a setup) gets
+# target_gpus. Kinds cannot name a GPU, only jobs.
+default_gpus = ["RTX 5060 Ti", "RTX 5070 Ti", "RTX PRO 4000", "RTX 5080"]
+cheap_gb = 16
+target_gpus = ["RTX 5090"]
 idle_destroy = 1200                           # s idle before an instance is destroyed
 deploy_wait = 480                             # s for ssh to come up, else destroyed and the machine left out a day
 interruptible = true

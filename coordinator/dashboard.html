@@ -299,13 +299,13 @@ const SECS = [
    s => { const now = s.now, hrs = prefs.jobhrs || 12, t0 = now - hrs * 3600, by = {};
      for (const j of s.jobs) { if (!j.started || (j.ended && j.ended < t0)) continue; (by[j.host || "-"] = by[j.host || "-"] || []).push(j); }
      const rows = Object.keys(by).sort().map(h => ({label: h, segs: by[h].map(j => ({t0: j.started, t1: j.ended || now, c: kindc(j.kind), mark: j.state === "failed",
-       tip: `job ${j.id} ${j.kind} · ${j.owner} · ${j.state}${j.rc != null ? " rc " + j.rc : ""}\n${when(j.started)} – ${j.ended ? hhmm(j.ended) : "running"} (${dur((j.ended || now) - j.started)}) · $${(j.cost || 0).toFixed(3)}\n${(j.repo ? j.repo + "@" + j.sha + " " : "") + j.cmd}`}))}));
+       tip: `job ${j.id} ${j.kind} · ${j.owner} · ${j.state}${j.rc != null ? " rc " + j.rc : ""}\nGPU asked ${j.gpu_req || "?"}, got ${j.gpu_ran || "?"}\n${when(j.started)} – ${j.ended ? hhmm(j.ended) : "running"} (${dur((j.ended || now) - j.started)}) · $${(j.cost || 0).toFixed(3)}\n${(j.repo ? j.repo + "@" + j.sha + " " : "") + j.cmd}`}))}));
      const q = (s.hist || {}).jobs || {}, kinds = [...new Set(s.jobs.map(j => j.kind))];
      return `<div class="mut" style="font-size:12px">window: ${[6, 12, 24].map(h => `<span class="chip ${h === hrs ? "on" : ""}" data-pref="jobhrs" data-v="${h}">${h} h</span>`).join("")}</div>` +
        gantt(rows, t0, now, {now}) + legend(kinds.map(k => [k, kindc(k)]).concat([["failed: ✕, red outline", "var(--crit)"]])) +
        `<div class="grid"><div><h3>Queue depth, 24 h</h3>${lines([{name: "queued", pts: q["jobs.queued"] || [], c: C(3)}, {name: "running", pts: q["jobs.running"] || [], c: C(0)}], {xtime: true, h: 120, ymin0: true, yfmt: v => v.toFixed(0)})}</div>` +
-       `<div><h3>Waiting now</h3>${hbars(s.jobs.filter(j => j.state === "queued").slice(0, 10).map(j => ({label: `${j.id} ${j.kind} ${j.owner}`, v: (now - (j.submitted || j.created)) / 60, c: kindc(j.kind), tip: `job ${j.id} waiting ${dur(now - (j.submitted || j.created))}\n${j.cmd}`})), {unit: " min", fmt: v => v.toFixed(0)})}</div></div>` +
-       raw("jobs", table(["id", "state", "owner", "kind", "host", "time", "$", "rc", "command"], s.jobs.slice(0, 80).map(j => [j.id, esc(j.state), esc(j.owner), esc(j.kind), esc(j.host || "-"),
+       `<div><h3>Waiting now</h3>${hbars(s.jobs.filter(j => j.state === "queued").slice(0, 10).map(j => ({label: `${j.id} ${j.kind} ${j.owner} · ${j.gpu_req || ""}`, v: (now - (j.submitted || j.created)) / 60, c: kindc(j.kind), tip: `job ${j.id} waiting ${dur(now - (j.submitted || j.created))}\n${j.cmd}`})), {unit: " min", fmt: v => v.toFixed(0)})}</div></div>` +
+       raw("jobs", table(["id", "state", "owner", "kind", "host", "GPU asked", "GPU got", "time", "$", "rc", "command"], s.jobs.slice(0, 80).map(j => [j.id, esc(j.state), esc(j.owner), esc(j.kind), esc(j.host || "-"), esc(j.gpu_req || ""), esc(j.gpu_ran || ""),
          j.started ? dur((j.ended || now) - j.started) : "wait " + dur(now - (j.submitted || j.created)), (j.cost || 0).toFixed(3), j.rc ?? "", `<span class=mono>${esc(j.cmd)}</span>`]))); },
    /^job |queued \d+ min/],
  ["gates", "Gates", s => { const G = s.gates || {}, o = (G.other || []).slice(-1)[0], ag = (G.ours || []).filter(x => x.agree != null);

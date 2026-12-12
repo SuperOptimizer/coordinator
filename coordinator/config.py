@@ -22,6 +22,9 @@ DEFAULTS = {
         "filters": {"verified": True, "reliability": 0.95, "net_usd_per_tb": 3.0, "storage_usd_gb_month": 0.30,
                     "gpu_gb": 15.5, "cpus": 8, "ram_gb": 30, "cuda": 12.8, "compute_cap": [], "gpu_names": [],
                     "min_down_mbps_for_big": 200},
+        # (GPU choice: a job naming no GPU (-g/--gpu) gets default_gpus, cheapest first, while its memory (-M/--mem) fits
+        # cheap_gb; above that any GPU the filters allow; --target (timing that decides a setup) gets target_gpus)
+        "default_gpus": [], "cheap_gb": 16, "target_gpus": [],
         "bid_margin": 1.15, "interruptible": True,
         "caps": {"total": 2.50},          # $/h per purpose, and the total
         "budget": {},                     # phase = NAME, NAME = {dollars = D, start_credit = C}

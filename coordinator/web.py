@@ -75,7 +75,7 @@ def state(cfg):
         jobs.append({"id": r["id"], "owner": r["owner"], "kind": r["kind"], "state": r["state"], "host": r["host"],
                      "created": r["created"], "started": r["started"], "ended": r["ended"], "rc": r["rc"], "cost": r["cost"],
                      "maxtime": s.get("maxtime"), "submitted": s.get("submitted"), "cmd": " ".join(s.get("cmd", []))[:160], "repo": s.get("repo"),
-                     "sha": (s.get("sha") or "")[:10], "env": redact(s.get("env", {}))})
+                     "sha": (s.get("sha") or "")[:10], "gpu_ran": s.get("ran_gpu"), "gpu_req": "/".join(s.get("gpu") or []) or ("target" if s.get("target") else "default") + (f" {s['vram']:g} GB" if s.get("vram") else ""), "env": redact(s.get("env", {}))})
     hosts = []
     for h in c.execute("SELECT * FROM hosts ORDER BY name"):
         info = json.loads(h["info"] or "{}")

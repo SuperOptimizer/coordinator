@@ -29,7 +29,7 @@
   coord daemon                        the scheduler (one per site; systemd --user)
   coord web                           the read-only dashboard on 127.0.0.1 (config [web] port)
 """
-import json, os, shlex, signal, sqlite3, subprocess, sys, time, hashlib
+import re, json, os, shlex, signal, sqlite3, subprocess, sys, time, hashlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 from coordinator import config as cfgmod
@@ -63,11 +63,13 @@ def submit(a):
             spec.update(json.loads(sys.stdin.read() if a[i + 1] == "-" else open(a[i + 1]).read())); i += 2; continue
         if x == "--wait": wait = True; i += 1; continue
         if x == "-A": armed = True; i += 1; continue
+        if x == "--target": spec["target"] = True; i += 1; continue
         v = a[i + 1]
         k = {"-k": "kind", "-o": "owner", "-w": "where", "-t": "maxtime", "-s": "sha", "-d": "dedupe", "-r": "repo",
-             "-n": "ngpu", "-M": "vram", "-C": "cwd"}.get(x)
+             "-n": "ngpu", "-M": "vram", "--mem": "vram", "-C": "cwd"}.get(x)
         if k: spec[k] = int(v) if k in ("maxtime", "ngpu") else float(v) if k == "vram" else v
-        elif x == "-g": spec["gpu"] = v.split(",")
+        elif x in ("-g", "--gpu"):   # ("5090" means "RTX 5090")
+            spec["gpu"] = [n if not re.fullmatch(r"\d{4}( Ti)?", n) else "RTX " + n for n in v.split(",")]
         elif x == "-a": spec["after"].append(int(v))
         elif x == "-F": spec["fetch"].append(v)
         elif x == "-S": spec["secrets"].append(v)

@@ -105,13 +105,23 @@ def unhealthy(cfg, c, h, why):
               ("unhealthy" if h["kind"] == "local" else "lost", json.dumps(info), h["name"]))
     ev(c, f"UNHEALTHY: {why[:200]}", host=h["name"])
 
+def gpus(cfg, s):
+    """the GPU names a job may run on: its own (-g), else target_gpus for --target, else default_gpus (the cheap sm_120
+    cards) while its memory fits cheap_gb, else any (None). A kind cannot name a GPU: only the job."""
+    V = cfg["vast"]
+    if s.get("gpu"): return list(s["gpu"])
+    if s.get("target") and V.get("target_gpus"): return list(V["target_gpus"])
+    if float(s.get("vram") or 0) <= V.get("cheap_gb", 16) and V.get("default_gpus"): return list(V["default_gpus"])
+    return None
+
 def fits(cfg, s, h):
     if h["state"] != "idle": return False
     if s["where"] == "local":
         return h["kind"] == "local" and s["kind"] in cfg["local"].get(h["name"], {}).get("kinds", [])
     if h["kind"] != "vast": return False
     info = json.loads(h["info"] or "{}")
-    if s.get("gpu") and info.get("gpu") not in s["gpu"]: return False
+    g = gpus(cfg, s)
+    if g and info.get("gpu") not in g: return False
     if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
     if float(s.get("vram") or 0) * 1024 > float(info.get("gpu_ram") or 1e9): return False
     if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
@@ -201,8 +211,9 @@ def place(cfg, c):
             continue
         h = hosts[0]
         pid = write_runner(cfg, j, h)
-        c.execute("UPDATE jobs SET state='running', host=?, started=?, pid=?, pstart=? WHERE id=?",
-                  (h["name"], time.time(), pid, pstart(pid), j["id"]))
+        s["ran_gpu"] = h["type"]   # (what it got, beside what it asked: the dashboard shows both)
+        c.execute("UPDATE jobs SET state='running', host=?, started=?, pid=?, pstart=?, spec=? WHERE id=?",
+                  (h["name"], time.time(), pid, pstart(pid), json.dumps(s), j["id"]))
         c.execute("UPDATE hosts SET state='busy', job=?, used=? WHERE name=?", (j["id"], time.time(), h["name"]))
         ev(c, f"placed on {h['name']}", j["id"], h["name"]); run[j["owner"]] = run.get(j["owner"], 0) + 1
     return want
@@ -265,7 +276,7 @@ def scale(cfg, c, want, vs):
     renting = sum(1 for h in vh if h["state"] == "renting")
     seen = set(); why = []
     for j, s in want:
-        shape = (tuple(s.get("gpu") or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0), tuple(sorted(s.get("require") or ())))
+        shape = (tuple(gpus(cfg, s) or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0), tuple(sorted(s.get("require") or ())))
         if shape in seen: continue   # (one rental per shape a pass: the next pass sees it renting)
         why.append(f"job {j['id']} ({s['kind']} {shape}): ")
         if any(fits(cfg, s, h) for h in vh): why[-1] += "a host fits"; continue   # (a host came up this pass: the next pass places the job there)
@@ -285,7 +296,7 @@ def scale(cfg, c, want, vs):
         while f"vast:q{k}" in names: k += 1
         name = f"q{k}"
         kd = cfg["kinds"].get(s["kind"], {})
-        want_ = {"gpu": s.get("gpu"), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
+        want_ = {"gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
                  "require": s.get("require") or []}
         os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
         try: os.remove(os.path.join(cfg["state_dir"], "vast", name, "ssh"))
@@ -298,7 +309,7 @@ def scale(cfg, c, want, vs):
                              start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=open(os.path.join(cfg["state_dir"], "rent", name + ".log"), "a"), stderr=subprocess.STDOUT)
         c.execute("INSERT INTO hosts(name,kind,type,state,created,pid,pstart,info) VALUES(?,?,?,?,?,?,?,?)",
-                  ("vast:" + name, "vast", "/".join(s.get("gpu") or []) or "any", "renting", now, p.pid, pstart(p.pid),
+                  ("vast:" + name, "vast", "/".join(gpus(cfg, s) or []) or "any", "renting", now, p.pid, pstart(p.pid),
                    json.dumps({"want": list(shape), "for": s["kind"]})))
         ev(c, f"renting for job {j['id']} ({s['kind']})", j["id"], "vast:" + name)
         renting += 1; vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
