@@ -235,7 +235,8 @@ echo "$a|$v|$b"
         labels = {i.get("label") for i in ins}
         for ln in (open(L).read().splitlines() if os.path.exists(L) else []):
             p = ln.split()
-            if len(p) >= 4 and int(p[0]) > now - 300 and self.c["label_prefix"] + p[3] not in labels: keep.append(ln)
+            # (one approval a name: a renter's next offer replaces its last)
+            if len(p) >= 4 and int(p[0]) > now - 300 and self.c["label_prefix"] + p[3] not in labels and p[3] != name: keep.append(ln)
         pend = {}
         for l in keep: p = l.split(); pend[p[2]] = pend.get(p[2], 0) + float(p[1])
         caps = self.c["caps"]; credit = self.credit(); ph, sp, bd, bfr = self.budget(credit)
