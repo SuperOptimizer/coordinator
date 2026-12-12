@@ -229,20 +229,22 @@ def scale(cfg, c, want, vs):
                 Vast(cfg).destroy(n); ev(c, "destroyed: unknown to the database", host="vast:" + n)
     vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
     renting = sum(1 for h in vh if h["state"] == "renting")
-    seen = set()
+    seen = set(); why = []
     for j, s in want:
         shape = (tuple(s.get("gpu") or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0))
         if shape in seen: continue   # (one rental per shape a pass: the next pass sees it renting)
-        if any(fits(cfg, s, h) for h in vh): continue   # (a host came up this pass: the next pass places the job there)
+        why.append(f"job {j['id']} ({s['kind']} {shape}): ")
+        if any(fits(cfg, s, h) for h in vh): why[-1] += "a host fits"; continue   # (a host came up this pass: the next pass places the job there)
         if any(h["state"] == "renting" and json.loads(h["info"] or "{}").get("want") == json.loads(json.dumps(list(shape))) for h in vh): continue
         # (per kind: at most its max_instances (kinds.K.max_instances); and a kind with work but no instance may rent past
         # the pool's max by one - no class waits behind another's long queue)
-        if BACKOFF.get(s["kind"], 0) > now: continue
+        if BACKOFF.get(s["kind"], 0) > now: why[-1] += f"backoff {BACKOFF[s['kind']] - now:.0f} s"; continue
         mine = sum(1 for h in vh if json.loads(h["info"] or "{}").get("for") == s["kind"])
         kmax = cfg["kinds"].get(s["kind"], {}).get("max_instances", V["max_instances"])
-        if mine >= kmax: continue
-        if renting >= V["max_renting"] and mine > 0: continue
-        if len(vh) >= V["max_instances"] + (1 if mine == 0 else 0): continue
+        if mine >= kmax: why[-1] += f"kind at its {kmax}"; continue
+        if renting >= V["max_renting"] and mine > 0: why[-1] += "renting max"; continue
+        if len(vh) >= V["max_instances"] + (1 if mine == 0 else 0): why[-1] += "pool full"; continue
+        why[-1] += "renting"
         seen.add(shape)
         names = {h["name"] for h in vh}; k = 0
         while f"vast:q{k}" in names: k += 1
@@ -264,6 +266,7 @@ def scale(cfg, c, want, vs):
                    json.dumps({"want": list(shape), "for": s["kind"]})))
         ev(c, f"renting for job {j['id']} ({s['kind']})", j["id"], "vast:" + name)
         renting += 1; vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
+    open(os.path.join(cfg["state_dir"], "scale.txt"), "w").write(time.strftime("%H:%M:%S ") + "\n".join(why[:40]) + "\n")
 
 def daemon(cfg):
     c = db(cfg["state_dir"])
@@ -272,6 +275,7 @@ def daemon(cfg):
         c.execute("INSERT OR IGNORE INTO hosts(name,kind,type,state,created,used) VALUES(?,?,?,?,?,?)",
                   (n, "local", p.get("type") or ("gpu" if "gpu" in p else "cpu"), "idle", time.time(), time.time()))
     c.execute(f"DELETE FROM hosts WHERE kind='local' AND name NOT IN ({','.join('?' * len(cfg['local'])) or 'NULL'})", tuple(cfg["local"]))
+    from coordinator import gate as _g; _g.schema(c)
     print(f"coord daemon {os.getpid()}: state {cfg['state_dir']}, config {cfg['_path']}", flush=True)
     V = None; last = 0
     while True:

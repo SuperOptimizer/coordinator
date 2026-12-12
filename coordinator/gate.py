@@ -78,8 +78,7 @@ def cli(cfg, a):
     sys.exit("coord gate: submit | ls | wait")
 
 # ---------------------------------------------------------------- the daemon's part: batches started, controllers kept alive
-def tick(cfg, c):
-    schema(c)
+def tick(cfg, c):   # (inside the daemon's transaction: no schema here - executescript would commit it)
     for b in c.execute("SELECT * FROM batches WHERE state IN ('merging','running','landing')").fetchall():
         if not alive(b["pid"], b["pstart"]):   # (a controller lost - a restart: started again, it resumes from the database)
             spawn(cfg, c, b["id"])
