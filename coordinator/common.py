@@ -28,6 +28,7 @@ def _schema(c):
         fails INTEGER DEFAULT 0, info TEXT DEFAULT '{}', preempts INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS events(t REAL, job INTEGER, host TEXT, msg TEXT);
     CREATE TABLE IF NOT EXISTS notes(agent TEXT PRIMARY KEY, t REAL, text TEXT);
+    CREATE TABLE IF NOT EXISTS notes_hist(agent TEXT, t REAL, text TEXT);
     """)
 
 def ev(c, msg, job=None, host=None):

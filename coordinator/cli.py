@@ -186,7 +186,9 @@ def heal(a):   # a local slot an operator has seen to (the GPU reset): handed ou
 
 def note(a):
     if len(a) < 2 or a[0].startswith("-"): print("coord note AGENT TEXT...   (the agent's latest note: shown on the dashboard)"); return 2
-    db().execute("INSERT OR REPLACE INTO notes VALUES(?,?,?)", (a[0], time.time(), " ".join(a[1:])[:500])); return 0
+    c = db(); t = time.time(); x = " ".join(a[1:])[:500]
+    c.execute("INSERT OR REPLACE INTO notes VALUES(?,?,?)", (a[0], t, x))
+    c.execute("INSERT INTO notes_hist VALUES(?,?,?)", (a[0], t, x)); return 0
 
 # ------------------------------------------------------------------ the scheduler
 from coordinator.daemon import daemon   # noqa: E402

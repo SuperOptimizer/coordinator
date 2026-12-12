@@ -35,7 +35,36 @@ def sh(cmd, timeout=60):
     except Exception as e: return ""
 
 def schema(c):
-    c.executescript("CREATE TABLE IF NOT EXISTS spend(t REAL PRIMARY KEY, credit REAL, burn REAL, by TEXT);")
+    c.executescript("""CREATE TABLE IF NOT EXISTS spend(t REAL PRIMARY KEY, credit REAL, burn REAL, by TEXT);
+    CREATE TABLE IF NOT EXISTS hist(t REAL, k TEXT, v REAL); CREATE INDEX IF NOT EXISTS hist_kt ON hist(k, t);
+    CREATE TABLE IF NOT EXISTS notes_hist(agent TEXT, t REAL, text TEXT);""")
+
+def record(kv):
+    """samples for the charts' history (STATE/q.db hist: kept 15 days)"""
+    if not kv or "_cfg" not in C: return
+    c = db(C["_cfg"]["state_dir"]); now = time.time()
+    c.executemany("INSERT INTO hist VALUES(?,?,?)", [(now, k, float(v)) for k, v in kv.items() if isinstance(v, (int, float))])
+    if now - C.get("pruned", 0) > 3600:
+        c.execute("DELETE FROM hist WHERE t < ?", (now - 15 * 86400,)); C["pruned"] = now
+
+def sample(cfg, cache):   # every 60 s: GPU use per GPU, jobs running and queued, GPUs busy
+    kv = {}
+    for g in C["host"].get("gpus", []):
+        kv[f"gpu.desk{g['index']}.util"] = g["util"] or 0; kv[f"gpu.desk{g['index']}.mem"] = (g["mem"] or 0) / 1024
+    for n, g in (cache.get("gpus") or {}).items():
+        if n.startswith("vast:") and isinstance(g, dict): kv[f"gpu.{n}.util"] = g["util"]; kv[f"gpu.{n}.mem"] = g["mem"] / 1024
+    kv["gpus.busy"] = sum(1 for k, v in kv.items() if k.endswith(".util") and v > 5)
+    c = db(cfg["state_dir"])
+    for st in ("running", "queued"): kv[f"jobs.{st}"] = c.execute("SELECT count(*) n FROM jobs WHERE state=?", (st,)).fetchone()["n"]
+    record(kv)
+
+def series(c, prefix, since, bucket):
+    """{key: [[t, mean v]]} of hist keys under prefix, bucketed"""
+    out = {}
+    for r in c.execute("SELECT k, CAST(t / ? AS INTEGER) * ? AS b, avg(v) v FROM hist WHERE k LIKE ? AND t > ? GROUP BY k, b ORDER BY b",
+                       (bucket, bucket, prefix + "%", time.time() - since)):
+        out.setdefault(r["k"], []).append([r["b"], round(r["v"], 4)])
+    return out
 
 # ---------------------------------------------------------------- host health
 _cpu = [None]
@@ -155,6 +184,12 @@ def market(cfg):
             r[k + "_n"] = len(os_)
         out[m["name"]] = r
     C["market"] = {"t": time.time(), "rows": out}
+    kv = {}
+    for n, r in out.items():
+        kv[f"mkt.{n}.n"] = r.get("bid_n") or 0
+        if r.get("bid"): kv[f"mkt.{n}.bid"] = r["bid"][0]["rate"]
+        if r.get("ondemand"): kv[f"mkt.{n}.od"] = r["ondemand"][0]["rate"]
+    record(kv)
 
 def lockhash(t):
     """a lock file's hash as its tools compute it: comments, blank lines and runs of blanks dropped, then sha256
@@ -164,7 +199,7 @@ def lockhash(t):
     return hashlib.sha256("".join(l + "\n" for l in ls if l).encode()).hexdigest() if t.strip() else ""
 
 def landings(cfg):
-    w = cfg["web"]; d = os.path.join(cfg["state_dir"], "mirrors"); os.makedirs(d, exist_ok=True); out = {}
+    w = cfg["web"]; d = os.path.join(cfg["state_dir"], "mirrors"); os.makedirs(d, exist_ok=True); out = {}; days = {}
     for n, url in w.get("repos", {}).items():
         m = os.path.join(d, n + ".git")
         if not os.path.isdir(m): subprocess.run(["git", "clone", "-q", "--bare", "--filter=blob:none", url, m], capture_output=True, timeout=600)
@@ -180,7 +215,11 @@ def landings(cfg):
                 r["lock"] = lockhash(sh(["git", "-C", m, "show", f"{x[0]}:{lf}"], 30))[:12]
             cs.append(r)
         out[n] = cs
-    C["landings"] = {"t": time.time(), "repos": out}
+        dd = {}
+        for t in sh(["git", "-C", m, "log", "--since=35.days", "--format=%ct", "main"], 60).split():
+            k = time.strftime("%Y-%m-%d", time.localtime(int(t))); dd[k] = dd.get(k, 0) + 1
+        days[n] = dd
+    C["landings"] = {"t": time.time(), "repos": out, "days": days}
 
 def jsonpanels(cfg, force=False):
     for n, p in cfg["web"].get("json", {}).items():
@@ -189,6 +228,7 @@ def jsonpanels(cfg, force=False):
         try: v = json.loads(sh(p["cmd"], float(p.get("timeout", 120))) or "null") or {}
         except Exception as e: v = {"type": "kv", "items": {"error": str(e)[:200]}}
         v["_t"] = time.time(); C["json"][n] = v
+        if isinstance(v.get("hist"), dict): record({f"feed.{n}.{k}": x for k, x in v["hist"].items()})   # (a panel's numbers kept over time)
 
 def alertcmds(cfg):
     for n, cmd in cfg["web"].get("alerts", {}).items():
@@ -209,14 +249,14 @@ def instances(cfg):
     except Exception: pass
 
 def poller(cfg, cache):
-    t = {}
+    t = {}; C["_cfg"] = cfg
     def due(k, s):
         if time.time() - t.get(k, 0) < s: return False
         t[k] = time.time(); return True
     while True:
         for k, s, f in (("host", 15, lambda: host(cfg)), ("inst", 60, lambda: instances(cfg)), ("alerts", 60, lambda: alertcmds(cfg)),
                         ("json", 30, lambda: jsonpanels(cfg)), ("land", 600, lambda: landings(cfg)), ("market", 900, lambda: market(cfg)),
-                        ("spend", 60, lambda: sample_spend(cfg, cache.get("money")))):
+                        ("spend", 60, lambda: sample_spend(cfg, cache.get("money"))), ("sample", 60, lambda: sample(cfg, cache))):
             if due(k, s):
                 try: f()
                 except Exception as e: print(f"coord web: {k}: {e}", flush=True)
@@ -277,6 +317,16 @@ def prize(cfg, c):
             if rows:
                 v, rid, st, ck, sc = max(rows, key=lambda x: x[0])
                 out["best"] = {"value": v, "expr": hx, "run": rid, "step": st, "ckpt": ck, "scores": sc}; break
+    # (every checkpoint of the project scored, for the harness chart; the site's floor lines, e.g. raw CT)
+    if b:
+        hs = []
+        try:
+            for h in c.execute("SELECT h.run, h.ckpt, h.step, h.t, h.scores FROM harness h JOIN runs r ON r.id = h.run WHERE r.project=? ORDER BY h.t",
+                               (b["project"],)):
+                hs.append({"run": h["run"], "ckpt": h["ckpt"], "step": h["step"], "t": h["t"], "scores": json.loads(h["scores"])})
+        except Exception: pass
+        out["harness"] = hs[-200:]
+    out["floor"] = w.get("harness_floor", {})
     return out
 
 def perf(cfg, c):
@@ -335,6 +385,11 @@ def view(cfg, st):
     c = db(cfg["state_dir"])
     hi = {r["name"]: json.loads(r["info"] or "{}").get("health") for r in c.execute("SELECT name, info FROM hosts")}
     for x in st["hosts"]: x["health"] = hi.get(x["name"])
-    return {"alerts": alerts(cfg, st), "host": C["host"], "spend": spend(cfg, st.get("money")), "gates": gates(cfg, c),
+    now = time.time()
+    hist = {"gpu": series(c, "gpu.", 86400, 600), "jobs": series(c, "jobs.", 86400, 600), "gpus": series(c, "gpus.", 86400, 600),
+            "mkt": series(c, "mkt.", 7 * 86400, 3600), "feed": series(c, "feed.", 14 * 86400, 3600)}
+    try: nh = [dict(r) for r in c.execute("SELECT agent, t, substr(text, 1, 160) text FROM notes_hist WHERE t > ? ORDER BY t", (now - 86400,))]
+    except Exception: nh = []
+    return {"alerts": alerts(cfg, st), "host": C["host"], "hist": hist, "notes_hist": nh, "spend": spend(cfg, st.get("money")), "gates": gates(cfg, c),
             "landings": C["landings"], "market": C["market"], "prize": prize(cfg, c), "perf": perf(cfg, c),
             "json": {k: v for k, v in C["json"].items()}}
