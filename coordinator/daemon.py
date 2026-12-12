@@ -138,7 +138,8 @@ def fits(cfg, s, h):
     if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
     if float(s.get("vram") or 0) * 1024 > float(info.get("gpu_ram") or 1e9): return False
     if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
-    if s.get("ondemand") and info.get("bid"): return False   # (preempted once: on-demand instances only)
+    if (s.get("ondemand") or int(s.get("maxtime") or 1800) > cfg["vast"].get("ondemand_over_s", 3600)) and info.get("bid"):
+        return False   # (preempted once, or a long job: on-demand instances only)
     return True
 
 def vhash(s):   # (a job's -v variables, as setup sees them: the setup it needs, with its repo and sha)
@@ -184,6 +185,10 @@ def reap(cfg, c, vs):
             {n for n, v in vs.items() if v[0] in ("running", "loading")}
         if os.path.exists(ef) and not (lost and j["state"] == "running"):
             rc, t0, t1 = (int(x) for x in open(ef).read().split())
+            if rc == 255 and h and h["kind"] == "vast" and j["state"] == "running" and (vs is None or time.time() - os.path.getmtime(ef) < 90):
+                continue   # (decided on vast's view, up to 90 s on: an outbid instance stopped drops ssh before vast's 30 s
+                # poll shows it - jobs 76, 105, 115 on interruptible 5090s were taken as ssh failures: their machines
+                # banned, re-rented interruptible, 2026-12-11. A stopped one is lost (below: preempted -> on-demand))
             if rc == 255 and h and h["kind"] == "vast" and j["state"] == "running" and j["tries"] < 2:
                 # (ssh's own failure - the instance refused or dropped the connection: the host's fault, not the job's;
                 # requeued, the host taken as lost and destroyed)
@@ -212,6 +217,8 @@ def reap(cfg, c, vs):
                 sp = json.loads(j["spec"]); sp["ondemand"] = True
                 c.execute("UPDATE jobs SET state='queued', host=NULL, spec=?, created=created-86400 WHERE id=?", (json.dumps(sp), j["id"]))
                 ev(c, "host preempted: requeued for an on-demand instance", j["id"], j["host"])
+                try: os.remove(os.path.join(jobdir(cfg, j["id"]), "exit"))
+                except FileNotFoundError: pass
             elif j["tries"] < 2 and j["state"] == "running":
                 c.execute("UPDATE jobs SET state='queued', host=NULL, tries=tries+1, created=created-86400 WHERE id=?", (j["id"],))
                 ev(c, "host lost: requeued" if lost else "runner lost: requeued", j["id"], j["host"])
@@ -219,8 +226,12 @@ def reap(cfg, c, vs):
             if h:
                 if lost:   # (why, for the ban and the alert: offline - the machine dropped - or preempted, exited, gone)
                     hi = json.loads(h["info"] or "{}"); hi["lost"] = vs.get(h["name"].split(":", 1)[1], ("gone",))[0]; hi["lost_t"] = time.time(); hi["lost_job"] = j["id"]
+                    vi = (vs.get(h["name"].split(":", 1)[1]) or (None, None, {}))[2] or {}   # (vast's own word, kept: it is gone once destroyed)
+                    hi["vast_status"] = {k: vi.get(k) for k in ("actual_status", "intended_status", "cur_state", "status_msg", "machine_id", "host_id", "cpu_ram", "disk_space", "is_bid")}
                     c.execute("UPDATE hosts SET state='lost', job=NULL, preempts=preempts+1, info=? WHERE name=?", (json.dumps(hi), h["name"]))
-                    ev(c, f"LOST mid-job: {hi['lost']} (job {j['id']})", j["id"], h["name"])
+                    vst = hi["vast_status"]
+                    ev(c, f"LOST mid-job: {hi['lost']} (job {j['id']}; vast: {vst.get('actual_status')}/{vst.get('intended_status')} "
+                          f"{(vst.get('status_msg') or '')[:80]!r}, machine {vst.get('machine_id')}{', interruptible' if vst.get('is_bid') else ''})", j["id"], h["name"])
                 else: c.execute("UPDATE hosts SET state='idle', job=NULL, fails=fails+1 WHERE name=?", (h["name"],))
 
 def place(cfg, c):
@@ -357,7 +368,9 @@ def scale(cfg, c, want, vs):
         while f"vast:q{k}" in names: k += 1
         name = f"q{k}"
         kd = cfg["kinds"].get(s["kind"], {})
-        want_ = {"ondemand": bool(s.get("ondemand")), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
+        # (on-demand for a long job: an outbid interruptible loses its hours - the 5090s were outbid within minutes, 2026-12-11)
+        long_ = int(s.get("maxtime") or 1800) > V.get("ondemand_over_s", 3600)
+        want_ = {"ondemand": bool(s.get("ondemand")) or long_, "ram": s.get("ram"), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
                  "require": s.get("require") or []}
         os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
         try: os.remove(os.path.join(cfg["state_dir"], "vast", name, "ssh"))

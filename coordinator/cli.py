@@ -11,7 +11,7 @@
       -e K=V       an environment variable for the command
       -g, --gpu GPU,...  acceptable GPU names ("RTX 5090", or "5090"). Without it: the site's cheap default GPUs
                  ([vast] default_gpus) while -M fits cheap_gb, else any that fits   -n N   GPUs (one box)
-    -M, --mem GB min VRAM per GPU          --target   timing that decides a setup: the site's target_gpus
+    -M, --mem GB min VRAM per GPU  -R GB  min host RAM (default: [vast.filters] ram_gb; jobs over 1 h rent on-demand)          --target   timing that decides a setup: the site's target_gpus
       -t SECS      max run time (default 1800)        -d KEY   dedupe key     -a ID   after job ID (repeatable)
       -f FILE      a small file (<= 64 KB) shipped into the checkout         -F PATH  a file to fetch back (repeatable)
       -T TAG       a host capability the job needs (repeatable): prof (GPU counters open), bar1-large, drv-NNN
@@ -75,8 +75,8 @@ def submit(a):
         if x == "--target": spec["target"] = True; i += 1; continue
         v = a[i + 1]
         k = {"-k": "kind", "-o": "owner", "-w": "where", "-t": "maxtime", "-s": "sha", "-d": "dedupe", "-r": "repo",
-             "-n": "ngpu", "-M": "vram", "--mem": "vram", "-C": "cwd"}.get(x)
-        if k: spec[k] = int(v) if k in ("maxtime", "ngpu") else float(v) if k == "vram" else v
+             "-n": "ngpu", "-M": "vram", "--mem": "vram", "-C": "cwd", "-R": "ram"}.get(x)
+        if k: spec[k] = int(v) if k in ("maxtime", "ngpu") else float(v) if k in ("vram", "ram") else v
         elif x in ("-g", "--gpu"):   # ("5090" means "RTX 5090")
             spec["gpu"] = [n if not re.fullmatch(r"\d{4}( Ti)?", n) else "RTX " + n for n in v.split(",")]
         elif x == "-a": spec["after"].append(int(v))
