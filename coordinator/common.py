@@ -17,14 +17,39 @@ def db(D=None, timeout=60, shared=False):
             if t == 49: raise
             time.sleep(0.2)
 
+class _Rows(list):
+    def fetchone(self): return self[0] if self else None
+    def fetchall(self): return list(self)
+
+class _Whole:
+    """A connection whose every statement runs to its end and is closed before execute returns (rows as a list), one
+    thread at a time. On a connection shared by threads, a SELECT left half-read by one keeps the connection's
+    transaction open - and a write another thread made on it then holds q.db's write lock until that SELECT ends: the
+    dashboard held it for minutes and the daemon's BEGIN IMMEDIATE timed out (2026-12-11)."""
+    def __init__(self, c): self.c = c; self.l = __import__("threading").Lock()
+    def execute(self, q, a=()):
+        with self.l:
+            cur = self.c.execute(q, a)
+            try: return _Rows(cur.fetchall())
+            finally: cur.close()
+    def executemany(self, q, a):
+        with self.l:
+            self.c.executemany(q, a).close(); return _Rows()
+    def executescript(self, q):
+        with self.l: self.c.executescript(q).close()
+
 _rdb = {}
-def rdb(D=None):
-    """The dashboard's one connection, shared by its request threads (one per request would leak: a connection a page
-    and 60 s of waiting each - hundreds of them held the daemon off q.db). A 5 s busy wait: a page never hangs on a lock;
-    its writes (chart history) are best-effort."""
+def rdb(D=None, write=False):
+    """The dashboard's connections, shared by its request threads: one that only reads (query_only: it can never take
+    the write lock; WAL readers do not wait on writers) and one for its few writes (chart history, best-effort), each
+    a _Whole, with a 5 s busy wait. (A connection a request leaked hundreds, each waiting 60 s.)"""
     D = D or _D()
-    if D not in _rdb: _rdb[D] = db(D, timeout=5, shared=True)
-    return _rdb[D]
+    k = (D, write)
+    if k not in _rdb:
+        c = db(D, timeout=5, shared=True)
+        if not write: c.execute("PRAGMA query_only=1")
+        _rdb[k] = _Whole(c)
+    return _rdb[k]
 
 def _schema(c):
     c.execute("PRAGMA journal_mode=WAL")

@@ -203,6 +203,8 @@ from coordinator.daemon import daemon   # noqa: E402
 
 def main(a):
     if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0 if a else 2
+    if a[0] in ("daemon", "web"):   # (kill -USR1 PID: every thread's stack to the journal - ptrace is off on the desk)
+        import faulthandler, signal; faulthandler.register(signal.SIGUSR1, all_threads=True)
     if a[0] in ("run", "metric"):
         from coordinator import runs; return runs.cli(CFG, db, a[1:] if a[0] == "run" else ["metric"] + a[1:])
     if a[0] == "gate":

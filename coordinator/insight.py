@@ -46,7 +46,7 @@ def schema(c):
 def record(kv):
     """samples for the charts' history (STATE/q.db hist: kept 15 days)"""
     if not kv or "_cfg" not in C: return
-    c = db(C["_cfg"]["state_dir"]); now = time.time()
+    c = db(C["_cfg"]["state_dir"], write=True); now = time.time()
     with W, _try():   # (best-effort: a sample lost to a busy q.db is a gap in a chart, the daemon must never wait on it)
         c.executemany("INSERT INTO hist VALUES(?,?,?)", [(now, k, float(v)) for k, v in kv.items() if isinstance(v, (int, float))])
         if now - C.get("pruned", 0) > 3600:
@@ -142,7 +142,7 @@ def sample_spend(cfg, money):
     c = db(cfg["state_dir"])
     last = c.execute("SELECT max(t) t FROM spend").fetchone()["t"] or 0
     if time.time() - last < 300: return
-    with W, _try(): c.execute("INSERT OR REPLACE INTO spend VALUES(?,?,?,?)", (time.time(), money["credit"], money["burn"], json.dumps(money["by_purpose"])))
+    with W, _try(): db(cfg["state_dir"], write=True).execute("INSERT OR REPLACE INTO spend VALUES(?,?,?,?)", (time.time(), money["credit"], money["burn"], json.dumps(money["by_purpose"])))
 
 def spend(cfg, money):
     """$/h per purpose over time, cumulative per purpose (the rate integrated), budgets as gauges, the projection"""

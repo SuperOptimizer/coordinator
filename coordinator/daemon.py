@@ -2,7 +2,7 @@
 across owners, then age; a host that has the job's build first, then the cheapest), rents for the jobs no host took
 (within the caps), and destroys idle instances. All state is in the database: a restart re-adopts the running jobs by
 their recorded runner pid and its start time, and their exit files."""
-import hashlib, json, os, shlex, subprocess, sys, time
+import hashlib, json, os, shlex, sqlite3, subprocess, sys, time
 from coordinator.common import db, ev, pstart, alive, redact
 
 def jobdir(cfg, jid): return os.path.join(cfg["state_dir"], "jobs", str(jid))
@@ -274,7 +274,7 @@ def scale(cfg, c, want, vs):
                 BACKOFF[(hi.get("for"), json.dumps(hi.get("want")))] = now + V.get("backoff", 120)
         elif h["state"] == "idle" and vs is not None and vs.get(n, ("gone",))[0] not in ("running", "loading"):
             # (an idle instance outbid, exited or gone: destroyed at once - a stopped one still bills its disk)
-            Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
+            DESTROY.append(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             c.execute("UPDATE hosts SET preempts=preempts+1 WHERE name=?", (h["name"],))
             ev(c, f"destroyed: {vs.get(n, ('gone',))[0]} while idle", host=h["name"])
         elif h["state"] in ("idle", "lost") and (now - (h["used"] or 0) > V["idle_destroy"] or h["fails"] >= 3 or h["state"] == "lost"):
@@ -283,7 +283,7 @@ def scale(cfg, c, want, vs):
                 Vast(cfg).ban(hi["machine"]); ev(c, f"blacklisted machine {hi['machine']}: unhealthy", host=h["name"])
             elif hi.get("lost") in ("offline", "gone", "ssh") and hi.get("machine"):   # (dropped mid-job: left out as a slow start is)
                 Vast(cfg).ban(hi["machine"], hours=V.get("slow_ban_hours", 2)); ev(c, f"left out machine {hi['machine']} {V.get('slow_ban_hours', 2)} h: {hi['lost']} mid-job", host=h["name"])
-            Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
+            DESTROY.append(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             ev(c, "destroyed: " + ("lost" if h["state"] == "lost" else "failing" if h["fails"] >= 3 else "idle"), host=h["name"])
     # (a kind over its max_instances - the max lowered, or hosts adopted: its extra instances drain - no new jobs,
     # destroyed once their job ends)
@@ -296,13 +296,13 @@ def scale(cfg, c, want, vs):
             c.execute("UPDATE hosts SET state='busydrain' WHERE name=? AND state='busy'", (h["name"],))
             ev(c, f"draining: {k} over its {km} instance(s)", host=h["name"])
     for h in c.execute("SELECT * FROM hosts WHERE kind='vast' AND state='draining'").fetchall():
-        Vast(cfg).destroy(h["name"].split(":", 1)[1]); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
+        DESTROY.append(h["name"].split(":", 1)[1]); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
         ev(c, "destroyed: drained", host=h["name"])
     if vs is not None:   # (ours on vast that the database does not know - a crash between rent and record: destroyed)
         known = {h["name"].split(":", 1)[1] for h in c.execute("SELECT name FROM hosts WHERE kind='vast'")}
         for n, (st, rate, i) in vs.items():
             if n not in known and now - (i.get("start_date") or now) > 900:
-                Vast(cfg).destroy(n); ev(c, "destroyed: unknown to the database", host="vast:" + n)
+                DESTROY.append(n); ev(c, "destroyed: unknown to the database", host="vast:" + n)
     vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
     renting = sum(1 for h in vh if h["state"] == "renting")
     seen = set(); why = []
@@ -378,8 +378,29 @@ def health(cfg, c):
                                           stdin=subprocess.DEVNULL, start_new_session=True), f, time.time())
     json.dump(H, open(hj + ".t", "w")); os.replace(hj + ".t", hj)
 
+# (vast's destroy calls, made after the tick's COMMIT: no network I/O inside q.db's write lock - a slow API call there kept
+# every other writer waiting; a destroy that fails leaves an instance the database does not know, which the next ticks'
+# stray sweep destroys)
+DESTROY = []
+
+def begin(c, what="tick"):
+    """BEGIN IMMEDIATE, or False when q.db's write lock stayed busy through the busy wait (the caller skips its work and
+    comes back): a crash here restarted the daemon into the same lock, 2026-12-11"""
+    try: c.execute("BEGIN IMMEDIATE"); return True
+    except sqlite3.OperationalError as e:
+        if "locked" not in str(e) and "busy" not in str(e): raise
+        print(f"coord: q.db busy ({what}): skipped", flush=True); return False
+
 def daemon(cfg):
     c = db(cfg["state_dir"])
+    for t in range(60):   # (the start's writes: retried while q.db is busy, not a crash and a restart)
+        try: _start(cfg, c); break
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e): raise
+            print("coord: q.db busy at start: retrying", flush=True); time.sleep(min(60, 5 * (t + 1)))
+    _loop(cfg, c)
+
+def _start(cfg, c):
     for n in cfg["local"]:
         p = cfg["local"][n]
         c.execute("INSERT OR IGNORE INTO hosts(name,kind,type,state,created,used) VALUES(?,?,?,?,?,?)",
@@ -391,7 +412,10 @@ def daemon(cfg):
     c.execute("UPDATE hosts SET info=json_set(coalesce(info,'{}'), '$.boot', ?) WHERE kind='local'", (boot,))
     c.execute(f"DELETE FROM hosts WHERE kind='local' AND name NOT IN ({','.join('?' * len(cfg['local'])) or 'NULL'})", tuple(cfg["local"]))
     from coordinator import gate as _g; _g.schema(c)
-    from coordinator import runs as _r; _r.schema(c); lastfeed = 0
+    from coordinator import runs as _r; _r.schema(c)
+
+def _loop(cfg, c):
+    from coordinator import runs as _r; from coordinator.vast import Vast; lastfeed = 0; busy = 0
     print(f"coord daemon {os.getpid()}: state {cfg['state_dir']}, config {cfg['_path']}", flush=True)
     V = None; last = 0; cflush = None; lastcf = 0
     while True:
@@ -406,12 +430,19 @@ def daemon(cfg):
                 V = V or Vast(cfg)
                 try: vs = V.refresh(); last = time.time()
                 except Exception as e: print(f"coord: vast: {e}", flush=True)
-            c.execute("BEGIN IMMEDIATE")
+            if not begin(c):
+                busy += 1; time.sleep(min(60, cfg["tick"] * 2 ** busy)); continue
+            busy = 0; t0 = time.time()
             reap(cfg, c, vs)
             from coordinator import gate; gate.tick(cfg, c)
             health(cfg, c)
             want = place(cfg, c); scale(cfg, c, want, vs)
             c.execute("COMMIT")
+            if time.time() - t0 > 5: print(f"coord: a tick held q.db's write lock {time.time() - t0:.1f} s", flush=True)
+            while DESTROY:
+                n = DESTROY.pop(0)
+                try: Vast(cfg).destroy(n)
+                except Exception as e: print(f"coord: destroy {n}: {e} (the stray sweep retries)", flush=True)
             k = cfg.get("cache", {})
             if k.get("repo") and k.get("dir") and time.time() - lastcf > 300 and (cflush is None or cflush.poll() is not None):
                 # (coord cache: what puts left pending - HF's commit rate - committed every 5 min, in the background)
@@ -423,7 +454,8 @@ def daemon(cfg):
                     cflush = subprocess.Popen(["sh", os.path.join(os.path.dirname(os.path.realpath(__file__)), "cache.sh"), "flush"], env=env,
                                               stdin=subprocess.DEVNULL)
             if cfg.get("runs", {}).get("feeds") and time.time() - lastfeed > 10:   # (the run feeds, a transaction of their own)
-                c.execute("BEGIN IMMEDIATE"); _r.tail_feeds(c, cfg["runs"]["feeds"]); c.execute("COMMIT"); lastfeed = time.time()
+                lastfeed = time.time()
+                if begin(c, "feeds"): _r.tail_feeds(c, cfg["runs"]["feeds"]); c.execute("COMMIT")
         except Exception as e:
             try: c.execute("ROLLBACK")
             except Exception: pass
