@@ -115,7 +115,7 @@ def finish(cfg, c, j, rc, t0, t1, state=None):
     if h:
         key = f'{s.get("repo")}@{s.get("sha")}'
         b = h["builds"] if not s.get("sha") or key in h["builds"].split() else (h["builds"] + " " + key).strip()
-        c.execute("UPDATE hosts SET state=CASE WHEN state='busy' THEN 'idle' ELSE state END, job=NULL, used=?, builds=? WHERE name=?",
+        c.execute("UPDATE hosts SET state=CASE WHEN state='busy' THEN 'idle' WHEN state='busydrain' THEN 'draining' ELSE state END, job=NULL, used=?, builds=? WHERE name=?",
                   (time.time(), b, h["name"]))
     dd = os.path.join(cfg["state_dir"], "done", j["owner"]); os.makedirs(dd, exist_ok=True)
     open(os.path.join(dd, str(j["id"])), "w").write(f"{st} {rc} {jd}/out\n")
@@ -177,6 +177,8 @@ def place(cfg, c):
         ev(c, f"placed on {h['name']}", j["id"], h["name"]); run[j["owner"]] = run.get(j["owner"], 0) + 1
     return want
 
+BACKOFF = {}   # kind -> time before which it does not rent again (its last rental failed)
+
 def rent_main(cfg, name, want, purpose):   # (the renter process: blocking; the daemon reads create.json and ssh after)
     from coordinator.vast import Vast
     try: Vast(cfg).rent(name, want, purpose); return 0
@@ -198,6 +200,7 @@ def scale(cfg, c, want, vs):
                 ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h", host=h["name"])
             else:
                 c.execute("DELETE FROM hosts WHERE name=?", (h["name"],)); ev(c, "rental failed", host=h["name"])
+                BACKOFF[json.loads(h["info"] or "{}").get("for")] = now + 300   # (a cap or no offer: not again for 5 min)
         elif h["state"] == "idle" and vs is not None and vs.get(n, ("gone",))[0] not in ("running", "loading"):
             # (an idle instance outbid, exited or gone: destroyed at once - a stopped one still bills its disk)
             Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
@@ -206,6 +209,19 @@ def scale(cfg, c, want, vs):
         elif h["state"] in ("idle", "lost") and (now - (h["used"] or 0) > V["idle_destroy"] or h["fails"] >= 3 or h["state"] == "lost"):
             Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             ev(c, "destroyed: " + ("lost" if h["state"] == "lost" else "failing" if h["fails"] >= 3 else "idle"), host=h["name"])
+    # (a kind over its max_instances - the max lowered, or hosts adopted: its extra instances drain - no new jobs,
+    # destroyed once their job ends)
+    vh = c.execute("SELECT * FROM hosts WHERE kind='vast' AND state IN ('idle','busy')").fetchall()
+    for k in {json.loads(h["info"] or "{}").get("for") for h in vh} - {None}:
+        km = cfg["kinds"].get(k, {}).get("max_instances", V["max_instances"])
+        hk = sorted([h for h in vh if json.loads(h["info"] or "{}").get("for") == k], key=lambda h: (h["state"] == "busy", -h["rate"]))
+        for h in hk[:max(0, len(hk) - km)]:
+            c.execute("UPDATE hosts SET state='draining' WHERE name=? AND state='idle'", (h["name"],))
+            c.execute("UPDATE hosts SET state='busydrain' WHERE name=? AND state='busy'", (h["name"],))
+            ev(c, f"draining: {k} over its {km} instance(s)", host=h["name"])
+    for h in c.execute("SELECT * FROM hosts WHERE kind='vast' AND state='draining'").fetchall():
+        Vast(cfg).destroy(h["name"].split(":", 1)[1]); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
+        ev(c, "destroyed: drained", host=h["name"])
     if vs is not None:   # (ours on vast that the database does not know - a crash between rent and record: destroyed)
         known = {h["name"].split(":", 1)[1] for h in c.execute("SELECT name FROM hosts WHERE kind='vast'")}
         for n, (st, rate, i) in vs.items():
@@ -221,6 +237,7 @@ def scale(cfg, c, want, vs):
         if any(h["state"] == "renting" and json.loads(h["info"] or "{}").get("want") == json.loads(json.dumps(list(shape))) for h in vh): continue
         # (per kind: at most its max_instances (kinds.K.max_instances); and a kind with work but no instance may rent past
         # the pool's max by one - no class waits behind another's long queue)
+        if BACKOFF.get(s["kind"], 0) > now: continue
         mine = sum(1 for h in vh if json.loads(h["info"] or "{}").get("for") == s["kind"])
         kmax = cfg["kinds"].get(s["kind"], {}).get("max_instances", V["max_instances"])
         if mine >= kmax: continue
