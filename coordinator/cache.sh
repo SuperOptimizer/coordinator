@@ -134,7 +134,7 @@ flush() {
             case $code in
             2??) date +%s > "$D/last-commit"; grep -v ' @b ' "$ch" | cut -d' ' -f1 >> "$D/remote"; grep ' @b ' "$ch" >> "$D/pending" ;;   # (blobs not sent: next flush)
             429) cat "$ch" >> "$D/pending"; bad=429; echo "coord cache: HF's commit rate limit: $(cut -c1-120 "$T.r")" >&2 ;;
-            *) cat "$ch" >> "$D/pending"; [ $bad = 0 ] && bad=1 ;;
+            *) cat "$ch" >> "$D/pending"; [ $bad = 0 ] && bad=1; echo "coord cache: commit HTTP $code: $(head -c 300 "$T.r" 2>/dev/null)" >&2 ;;
             esac
         fi
         rm -f "$ch"
