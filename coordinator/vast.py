@@ -98,12 +98,14 @@ class Vast:
     def blacklist(self):
         try: ls = open(os.path.join(self.dir, "blacklist")).read().split("\n")
         except FileNotFoundError: return set()
-        now = time.time(); days = self.c["blacklist_days"]
-        return {int(l.split()[1]) for l in ls if len(l.split()) == 2 and l.split()[1].isdigit()
-                and now - int(l.split()[0]) < days * 86400}
+        now = time.time(); days = self.c["blacklist_days"]; out = set()
+        for l in ls:   # ("T MACHINE [HOURS]": HOURS the ban's own length, else blacklist_days)
+            p = l.split()
+            if len(p) in (2, 3) and p[1].isdigit() and now - int(p[0]) < (float(p[2]) * 3600 if len(p) == 3 else days * 86400): out.add(int(p[1]))
+        return out
 
-    def ban(self, machine):
-        open(os.path.join(self.dir, "blacklist"), "a").write(f"{int(time.time())} {machine}\n")
+    def ban(self, machine, hours=None):
+        open(os.path.join(self.dir, "blacklist"), "a").write(f"{int(time.time())} {machine}" + (f" {hours}" if hours else "") + "\n")
 
     def rent(self, name, want, purpose):
         """the cheapest offer for want, within the caps; waits for ssh (deploy_wait s, else destroyed and the machine
@@ -140,7 +142,8 @@ class Vast:
                 print(f"vast: {name} lacks {sorted(set(want['require']) - set(info['tags']))} (tags {info['tags']}): destroyed, next offer", file=sys.stderr)
                 self.call("DELETE", f"instances/{info['id']}/"); self.unspend(name); continue
             print(f"vast: {name} not up in {self.c['deploy_wait']} s: destroyed, machine left out", file=sys.stderr)
-            self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id")); self.unspend(name)
+            # (slow to start - a large image pulled - is not a broken machine: left out 2 h, not blacklist_days)
+            self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id"), hours=self.c.get("slow_ban_hours", 2)); self.unspend(name)
         raise RuntimeError("vast: no offer came up" if tried else "vast: no offer passes the filters")
 
     PROBE = r"""a=$(sed -n 's/^RmProfilingAdminOnly: *//p' /proc/driver/nvidia/params 2>/dev/null)
