@@ -60,7 +60,8 @@ def write_runner(cfg, j, h):
         for n in s.get("files", {}): L += [f"{R} 'cat > {W}/{os.path.basename(n)}' < {q(os.path.basename(n))}"]
         hpre, hpost = repo.get("pre"), repo.get("post")
         if hpre: L += [f"{R} {q(f'cd {W} && {pre} {hpre}')} < /dev/null"]
-        cenv = (vars_ + envs).replace("\n", "; ")
+        renv = "".join(f"export {k}={v}\n" for k, v in repo.get("env", {}).items() if k.replace("_", "").isalnum())
+        cenv = (vars_ + renv + envs).replace("\n", "; ")   # (the repo's env values are shell words: $VARS expand there)
         for k, a in enumerate(arms):
             if len(arms) > 1: L += [f"echo '=== arm {k}: {' '.join(a)[:200]}'"]
             cmd = " ".join(q(x) for x in a)

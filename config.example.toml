@@ -71,6 +71,7 @@ url = "https://github.com/OWNER/REPO"
 setup = "make -j$(nproc)"
 pre = ""
 post = ""
+env = { CACHE_DIR = "/root/cache" }           # exported for the command (shell words: may use the job's -v variables)
 
 # secrets a job may ask for with -S: the file's content goes over ssh's stdin into dest (mode 600), deleted at the end
 [secrets.hf]
