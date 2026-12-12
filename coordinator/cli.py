@@ -207,6 +207,10 @@ def main(a):
     if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0 if a else 2
     if a[0] in ("daemon", "web"):   # (kill -USR1 PID: every thread's stack to the journal - ptrace is off on the desk)
         import faulthandler, signal; faulthandler.register(signal.SIGUSR1, all_threads=True)
+        # (a stop ends the process at once: Python's own exit froze the web's poller thread mid-write on q.db - the main
+        # thread gone, the process a zombie holding q.db's write lock and the port until killed; the daemon locked out
+        # and the dashboard down at every restart, 2026-12-11. An interrupted write is rolled back by SQLite)
+        signal.signal(signal.SIGTERM, lambda *_: os._exit(0)); signal.signal(signal.SIGINT, lambda *_: os._exit(130))
     if a[0] in ("run", "metric"):
         from coordinator import runs; return runs.cli(CFG, db, a[1:] if a[0] == "run" else ["metric"] + a[1:])
     if a[0] == "gate":
