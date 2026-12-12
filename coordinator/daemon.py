@@ -206,7 +206,7 @@ def place(cfg, c):
         ev(c, f"placed on {h['name']}", j["id"], h["name"]); run[j["owner"]] = run.get(j["owner"], 0) + 1
     return want
 
-BACKOFF = {}   # kind -> time before which it does not rent again (its last rental failed)
+BACKOFF = {}   # (kind, shape) -> time before which it does not rent again (its last rental failed)
 
 def rent_main(cfg, name, want, purpose):   # (the renter process: blocking; the daemon reads create.json and ssh after)
     from coordinator.vast import Vast
@@ -229,7 +229,8 @@ def scale(cfg, c, want, vs):
                 ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h", host=h["name"])
             else:
                 c.execute("DELETE FROM hosts WHERE name=?", (h["name"],)); ev(c, "rental failed", host=h["name"])
-                BACKOFF[json.loads(h["info"] or "{}").get("for")] = now + 300   # (a cap or no offer: not again for 5 min)
+                hi = json.loads(h["info"] or "{}")   # (a cap or no offer: that kind and shape not again for 2 min; other shapes go on)
+                BACKOFF[(hi.get("for"), json.dumps(hi.get("want")))] = now + V.get("backoff", 120)
         elif h["state"] == "idle" and vs is not None and vs.get(n, ("gone",))[0] not in ("running", "loading"):
             # (an idle instance outbid, exited or gone: destroyed at once - a stopped one still bills its disk)
             Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
@@ -270,7 +271,8 @@ def scale(cfg, c, want, vs):
         if any(h["state"] == "renting" and json.loads(h["info"] or "{}").get("want") == json.loads(json.dumps(list(shape))) for h in vh): continue
         # (per kind: at most its max_instances (kinds.K.max_instances); and a kind with work but no instance may rent past
         # the pool's max by one - no class waits behind another's long queue)
-        if BACKOFF.get(s["kind"], 0) > now: why[-1] += f"backoff {BACKOFF[s['kind']] - now:.0f} s"; continue
+        bk = (s["kind"], json.dumps(list(shape)))
+        if BACKOFF.get(bk, 0) > now: why[-1] += f"backoff {BACKOFF[bk] - now:.0f} s"; continue
         mine = sum(1 for h in vh if json.loads(h["info"] or "{}").get("for") == s["kind"])
         kmax = cfg["kinds"].get(s["kind"], {}).get("max_instances", V["max_instances"])
         if mine >= kmax: why[-1] += f"kind at its {kmax}"; continue
