@@ -51,6 +51,8 @@ class H(http.server.BaseHTTPRequestHandler):
             log.write(f"batch {o['oid']} {'have' if have else 'new'}\n"); log.flush()
             return self.reply(200, json.dumps({"objects": [dict(o, **a)]}).encode())
         if p.endswith("/commit/main"):
+            if os.path.exists(D + "/rate429"):
+                return self.reply(429, b'{"error":"You have exceeded the rate limit for repository commit creation (128 per hour)."}')
             n = 0
             for l in b.decode().splitlines():
                 e = json.loads(l)
@@ -97,6 +99,30 @@ nc=$(grep -c '^commit' "$T/hf/log")
 for i in 1 2 3; do echo "chunk $i" | COORD_CACHE_DEFER=1 $C put - > /dev/null; done
 k5=$(printf 'e%.0s' $(seq 64)); echo r5 | COORD_CACHE_DEFER=1 $C put --key "$k5" -
 COORD_CACHE_CHUNK=2 $C flush && [ "$(grep -c '^commit' "$T/hf/log")" = $((nc + 2)) ] || fail "4 entries in chunks of 2: not 2 commits"
+# (a flush killed mid-commit keeps its entries pending: a server that never answers, the flush killed in its commit)
+echo killed | COORD_CACHE_DEFER=1 $C put - > /dev/null
+np=$(sort -u "$COORD_CACHE_DIR/pending" | wc -l)
+python3 -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 18799)); s.listen(); c=s.accept(); time.sleep(60)' & hp=$!
+sleep 1
+HF_ENDPOINT=http://127.0.0.1:18799 $C flush 2>/dev/null & fp=$!
+n=0; until [ ! -f "$COORD_CACHE_DIR/pending" ] || [ $n -gt 50 ]; do sleep 0.1; n=$((n + 1)); done
+sleep 1; kill -0 $fp 2>/dev/null || fail "the flush did not hang on the silent server"; kill -0 $hp 2>/dev/null || fail "silent server gone"; kill -TERM $fp; wait $fp 2>/dev/null; kill $hp 2>/dev/null; wait $hp 2>/dev/null
+[ "$(sort -u "$COORD_CACHE_DIR/pending" 2>/dev/null | wc -l)" = "$np" ] || fail "a killed flush lost pending entries ($np before)"
+$C flush || fail "flush after a kill"
+# (HF's commit rate limit: a 429 keeps the entries pending and returns at once - no sleeping out Retry-After)
+echo r429 | COORD_CACHE_DEFER=1 $C put - > /dev/null; np=$(sort -u "$COORD_CACHE_DIR/pending" | wc -l)
+touch "$T/hf/rate429"; t0=$(date +%s)
+$C flush 2>"$T/e429" && fail "a 429 flush succeeded"
+rm -f "$T/hf/rate429"
+[ $(( $(date +%s) - t0 )) -lt 20 ] || fail "a 429 flush took $(( $(date +%s) - t0 )) s"
+grep -q 'rate limit' "$T/e429" || fail "no rate-limit message: $(cat "$T/e429")"
+[ "$(sort -u "$COORD_CACHE_DIR/pending" | wc -l)" = "$np" ] || fail "a 429 lost pending entries"
+# (a record put within COORD_CACHE_GAP of the last commit stays pending)
+$C flush || fail "flush after the 429"; nc=$(grep -c '^commit' "$T/hf/log")
+k6=$(printf 'f%.0s' $(seq 64)); echo r6 | $C put --key "$k6" -
+[ "$(grep -c '^commit' "$T/hf/log")" = "$nc" ] && grep -q "$k6" "$COORD_CACHE_DIR/pending" || fail "a record within the gap committed at once"
+echo r6 | COORD_CACHE_GAP=0 $C put --key "$k6" -
+[ "$(grep -c '^commit' "$T/hf/log")" = $((nc + 1)) ] || fail "a record past the gap did not commit"
 # (a second machine: nothing local)
 export COORD_CACHE_DIR=$T/m2
 [ "$(printf '%s\n%s\n%s\n' "$b1" "$b2" "$k1" | $C has | sort)" = "$(printf '%s\n%s\n' "$b1" "$b2" | sort)" ] || fail "remote has"

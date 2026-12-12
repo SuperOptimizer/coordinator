@@ -393,7 +393,7 @@ def daemon(cfg):
     from coordinator import gate as _g; _g.schema(c)
     from coordinator import runs as _r; _r.schema(c); lastfeed = 0
     print(f"coord daemon {os.getpid()}: state {cfg['state_dir']}, config {cfg['_path']}", flush=True)
-    V = None; last = 0
+    V = None; last = 0; cflush = None; lastcf = 0
     while True:
         try:
             while True:   # (the runners' and renters' exits: no zombies)
@@ -412,6 +412,16 @@ def daemon(cfg):
             health(cfg, c)
             want = place(cfg, c); scale(cfg, c, want, vs)
             c.execute("COMMIT")
+            k = cfg.get("cache", {})
+            if k.get("repo") and k.get("dir") and time.time() - lastcf > 300 and (cflush is None or cflush.poll() is not None):
+                # (coord cache: what puts left pending - HF's commit rate - committed every 5 min, in the background)
+                lastcf = time.time()
+                pf = os.path.join(os.path.expanduser(k["dir"]), "pending")
+                if os.path.exists(pf) and os.path.getsize(pf):
+                    env = dict(os.environ, COORD_CACHE_DIR=os.path.expanduser(k["dir"]), COORD_CACHE_REPO=k["repo"])
+                    if k.get("token_file"): env["HF_TOKEN_FILE"] = os.path.expanduser(k["token_file"])
+                    cflush = subprocess.Popen(["sh", os.path.join(os.path.dirname(os.path.realpath(__file__)), "cache.sh"), "flush"], env=env,
+                                              stdin=subprocess.DEVNULL)
             if cfg.get("runs", {}).get("feeds") and time.time() - lastfeed > 10:   # (the run feeds, a transaction of their own)
                 c.execute("BEGIN IMMEDIATE"); _r.tail_feeds(c, cfg["runs"]["feeds"]); c.execute("COMMIT"); lastfeed = time.time()
         except Exception as e:

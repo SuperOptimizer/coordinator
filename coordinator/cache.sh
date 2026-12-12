@@ -19,8 +19,10 @@ D=${COORD_CACHE_DIR:-$HOME/.cache/coord-cache} R=${COORD_CACHE_REPO:-} U=${HF_EN
 mkdir -p "$D/b" "$D/k" "$D/tmp" || exit 2
 T=$(mktemp "$D/tmp/c.XXXXXX") || exit 2
 H=
-cleanup() { rm -f "$T" "$T".*; [ -n "$H" ] && [ "$H" != "${HF_HDR:-}" ] && rm -f "$H"; }
+# (a flush killed mid-commit puts its entries back: they were moved out of pending; committing one twice is harmless)
+cleanup() { [ -s "$T.c" ] && cat "$T.c" >> "$D/pending"; rm -f "$T" "$T".*; [ -n "$H" ] && [ "$H" != "${HF_HDR:-}" ] && rm -f "$H"; }
 trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 hex() { printf '%s' "$1" | grep -qx '[0-9a-f]\{64\}'; }
 if [ -n "$R" ]; then
     case $R in datasets/*) API=$U/api/datasets/${R#datasets/} GIT=$U/datasets/${R#datasets/} ;; *) API=$U/api/models/$R GIT=$U/$R ;; esac
@@ -64,7 +66,7 @@ flush() {
     # (each path once, the last write winning; then commits of COORD_CACHE_CHUNK paths (100): one commit of a build's
     # ~400 took over 10 min and could time out whole - a chunk that fails goes back to pending alone)
     awk '{ l[$1] = $0; if (!($1 in o)) { o[$1] = ++n; k[n] = $1 } } END { for (i = 1; i <= n; i++) print l[k[i]] }' "$T.c" > "$T.u"
-    split -l "${COORD_CACHE_CHUNK:-100}" "$T.u" "$T.k" || { cat "$T.c" >> "$D/pending"; return 1; }
+    split -l "${COORD_CACHE_CHUNK:-100}" "$T.u" "$T.k" || return 1
     bad=0
     for ch in "$T".k*; do
         # (a blob: an LFS pointer ("PATH OID SIZE"); a record: a file of the commit itself, its bytes base64 from the local
@@ -76,10 +78,20 @@ flush() {
                   printf '{"key":"file","value":{"path":"%s","encoding":"base64","content":"%s"}}\n' "$p" "$(base64 < "$D/k/$b" | tr -d '\n')"
               else printf '{"key":"lfsFile","value":{"path":"%s","algo":"sha256","oid":"%s","size":%s}}\n' "$p" "$a" "$b"; fi
           done < "$ch"; } > "$T.n"
-        curl -sf -m 600 --retry 2 -H @"$H" -H 'Content-Type: application/x-ndjson' --data-binary @"$T.n" "$API/commit/main" -o /dev/null ||
-            { cat "$ch" >> "$D/pending"; bad=1; }
+        # (no curl --retry: HF allows 128 commits a repo an hour and answers 429 with a Retry-After of up to an hour,
+        # which curl would sleep out - a 429 keeps everything left pending for the next flush, at once)
+        if [ $bad = 429 ]; then cat "$ch" >> "$D/pending"
+        else
+            code=$(curl -s -m 600 -w '%{http_code}' -H @"$H" -H 'Content-Type: application/x-ndjson' --data-binary @"$T.n" "$API/commit/main" -o "$T.r")
+            case $code in
+            2??) date +%s > "$D/last-commit" ;;
+            429) cat "$ch" >> "$D/pending"; bad=429; echo "coord cache: HF's commit rate limit: $(cut -c1-120 "$T.r")" >&2 ;;
+            *) cat "$ch" >> "$D/pending"; [ $bad = 0 ] && bad=1 ;;
+            esac
+        fi
         rm -f "$ch"
     done
+    rm -f "$T.c"
     [ $bad = 0 ] || { echo "coord cache: a commit failed; its entries kept pending" >&2; return 1; }
 }
 out() { if [ "${1:--}" = - ]; then cat "$2"; else cp "$2" "$1.t$$" && mv "$1.t$$" "$1"; fi; }
@@ -119,7 +131,10 @@ put)
             echo "$p $r" >> "$D/pending"
         fi
         # (COORD_CACHE_DEFER: the record staged too, committed by the build's final flush - microbuild puts one a action)
-        if [ $sub = k ] && [ -z "${COORD_CACHE_DEFER:-}" ]; then flush || exit 1; fi
+        # (and a record commits at once only COORD_CACHE_GAP s (60) after the last commit: the rest wait for the next
+        # put, a flush, or the coordinator's flush every few minutes - HF's 128 commits an hour)
+        if [ $sub = k ] && [ -z "${COORD_CACHE_DEFER:-}" ] &&
+           [ $(( $(date +%s) - $(cat "$D/last-commit" 2>/dev/null || echo 0) )) -ge "${COORD_CACHE_GAP:-60}" ]; then flush || exit 1; fi
     fi
     [ $sub = b ] && echo "$h"; exit 0 ;;
 flush) flush ;;
