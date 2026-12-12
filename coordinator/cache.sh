@@ -109,7 +109,10 @@ flush() {
     mv "$D/pending" "$T.c" 2>/dev/null || return 0
     # (each path once, the last write winning; then commits of COORD_CACHE_CHUNK paths (100): one commit of a build's
     # ~400 took over 10 min and could time out whole - a chunk that fails goes back to pending alone)
-    awk '{ l[$1] = $0; if (!($1 in o)) { o[$1] = ++n; k[n] = $1 } } END { for (i = 1; i <= n; i++) print l[k[i]] }' "$T.c" > "$T.u"
+    # (a blob line from before staging, "PATH OID SIZE" - its upload may never have finished: HF refuses a commit naming a
+    # missing LFS object, all of it - staged again, "PATH @b SHA": the LFS batch sends only what HF lacks)
+    awk '$2 != "@k" && $2 != "@b" && $1 ~ /^b\// { h = $1; sub(/^.*\//, "", h); sub(/\.zst$/, "", h); $0 = $1 " @b " h }
+         { l[$1] = $0; if (!($1 in o)) { o[$1] = ++n; k[n] = $1 } } END { for (i = 1; i <= n; i++) print l[k[i]] }' "$T.c" > "$T.u"
     # (one commit a flush: a commit holds many files - its blobs went up 100 an LFS batch; COORD_CACHE_CHUNK only bounds a
     # commit's size (5000 paths))
     split -l "${COORD_CACHE_CHUNK:-5000}" "$T.u" "$T.k" || return 1
