@@ -75,8 +75,32 @@ def coord_jobs(cfg, c, t0, t1, now):
         out.setdefault(pre + j["host"][5:], []).append((j["started"], j["ended"] or now, "job", f"#{j['id']} {j['kind']} {j['owner'] or ''}".strip()))
     return out
 
+def coord_segments(cfg, c, t0, t1, now):
+    """the coordinator's instances' lives from its events (before sampling began, or for one never sampled):
+    {label: [(start, end, rate, up_t)]} - billed from the rent request (vast bills a loading instance) to its destroy"""
+    import re
+    pre = cfg["vast"].get("label_prefix", "cq-"); out = {}; cur = {}
+    for e in c.execute("SELECT t, host, msg FROM events WHERE host LIKE 'vast:%' AND t < ? AND t > ? ORDER BY t", (t1, t0 - 2 * 86400)):
+        n, m = e["host"][5:], e["msg"]
+        if m.startswith("renting"): cur[n] = {"a": e["t"], "rate": 0, "up": None}
+        elif m.startswith("up:") and n in cur:
+            r = re.search(r"\$([0-9.]+)/h", m); cur[n]["rate"] = float(r.group(1)) if r else 0; cur[n]["up"] = e["t"]
+        elif (m.startswith("destroyed") or m.startswith("rental failed") or "gone" in m[:40]) and n in cur:
+            x = cur.pop(n); out.setdefault(pre + n, []).append((x["a"], e["t"], x["rate"], x["up"]))
+    for n, x in cur.items(): out.setdefault(pre + n, []).append((x["a"], now, x["rate"], x["up"]))
+    return {k: [x for x in v if x[1] > t0 and x[0] < t1] for k, v in out.items()}
+
+def paid(c, t0, t1):
+    """what vast charged in [t0, t1] by its own credit (spend table, sampled every 5 min): (dollars, covered from, to)"""
+    try:
+        a = c.execute("SELECT t, credit FROM spend WHERE t >= ? AND t <= ? ORDER BY t LIMIT 1", (t0, t1)).fetchone()
+        b = c.execute("SELECT t, credit FROM spend WHERE t >= ? AND t <= ? ORDER BY t DESC LIMIT 1", (t0, t1)).fetchone()
+    except Exception: return None
+    if not a or not b or b["t"] <= a["t"]: return None
+    return {"dollars": a["credit"] - b["credit"], "from": a["t"], "to": b["t"]}
+
 # ---------------------------------------------------------------- the accounting
-def account(cfg, c, t0, t1, now=None):
+def account(cfg, c, t0, t1, now=None, _inner=False):
     """{"inst": {name: {phases, cost, busy_s, billed_s, rate, gpu}}, "jobs": [...], "total": {...}} for [t0, t1]"""
     now = now or time.time(); t1 = min(t1, now)
     S = {}
@@ -84,6 +108,15 @@ def account(cfg, c, t0, t1, now=None):
         S.setdefault(r["inst"], []).append(dict(r))
     G = gate_runs(cfg, t0, t1); J = coord_jobs(cfg, c, t0, t1, now)
     for n, o in G.items(): J.setdefault(n, []).extend(o["iv"])
+    # (a coordinator instance's life before its first sample: its events - the rent, the rate when up, the destroy)
+    first = {n: ss[0]["t"] for n, ss in S.items() if ss}
+    for n, segs in coord_segments(cfg, c, t0, t1, now).items():
+        syn = []
+        for a, b, rate, up in segs:
+            for t in range(int(max(a, t0)), int(min(b, t1, first.get(n, 1e18))), 60):
+                syn.append({"t": t, "inst": n, "status": "running" if up and t >= up else "loading", "rate": rate, "ngpu": 1,
+                            "util": None, "mem": None, "memtot": None, "_synth": 1, "_end": b})
+        if syn: S[n] = syn + S.get(n, [])
     # (a gate pod with no samples in the window: intgate's record - billed from rent to the gate's end, a minute a step)
     for n, o in G.items():
         if n in S or not o["billed"]: continue
@@ -96,8 +129,8 @@ def account(cfg, c, t0, t1, now=None):
         A = I[n] = {"ph": dict.fromkeys(PH, 0.0), "cost": 0.0, "waste": 0.0, "busy": 0.0, "billed": 0.0, "rate": 0, "synth": bool(ss and ss[0].get("_synth"))}
         up = False
         for k, s in enumerate(ss):
-            nxt = ss[k + 1]["t"] if k + 1 < len(ss) else min(s["t"] + (10 if s.get("_synth") else 60), t1)
-            a, b = max(s["t"], t0), min(nxt, s["t"] + (10 if s.get("_synth") else 120), t1)
+            nxt = ss[k + 1]["t"] if k + 1 < len(ss) else min(s["t"] + (10 if s.get("_synth") and "_end" not in s else 60), t1)
+            a, b = max(s["t"], t0), min(nxt, s["t"] + (10 if s.get("_synth") and "_end" not in s else 60 if s.get("_synth") else 120), t1, s.get("_end", 1e18))
             dt = b - a
             if dt <= 0: continue
             st = s["status"]; u = s["util"]; rate = s["rate"] or 0
@@ -105,6 +138,7 @@ def account(cfg, c, t0, t1, now=None):
                 if not up: continue   # (not billed before it ran - a stopped-at-birth instance bills disk only; small)
                 ph = "down"
             elif st != "running" or (u is None and not s.get("_synth") and not up): ph = "boot"
+            elif s.get("_synth") and "_end" in s and not next((x for x in iv if x[0] <= a + dt / 2 < x[1]), None): up = True; ph = "idle"
             else:
                 if u is not None: up = True
                 if s.get("_synth"): up = True
@@ -131,6 +165,12 @@ def account(cfg, c, t0, t1, now=None):
          "cost": sum(a["cost"] for a in I.values()), "waste": sum(a["waste"] for a in I.values()),
          "ph": {p: sum(a["ph"][p] for a in I.values()) for p in PH}}
     T["eff"] = T["busy"] / T["billed"] if T["billed"] else None
+    # (against what vast charged: its credit's fall over the window's sampled span, beside what this accounting puts in
+    # the same span - the rest is "unaccounted": storage of stopped instances, bandwidth, instances it does not see)
+    P = paid(c, t0, t1) if not _inner else None
+    if P:
+        acc = account(cfg, c, P["from"], P["to"], now, _inner=True)["total"]["cost"]
+        T["paid"] = dict(P, accounted=acc, unaccounted=P["dollars"] - acc)
     return {"t0": t0, "t1": t1, "inst": I, "jobs": sorted(jobs.values(), key=lambda x: -(x["waste"] or 0)), "total": T}
 
 def day_start(t): lt = time.localtime(t); return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
@@ -189,6 +229,9 @@ def cli(cfg, c, a):
     print(f"GPU efficiency {time.strftime('%m-%d %H:%M', time.localtime(t0))} .. {time.strftime('%m-%d %H:%M', time.localtime(min(t1, now)))}: "
           + (f"{100 * T['eff']:.1f}%" if T["eff"] is not None else "-") +
           f" ({h(T['busy']):.2f} GPU-busy h of {h(T['billed']):.2f} billed h), ${T['cost']:.2f} spent, ${T['waste']:.2f} not on a busy GPU")
+    if T.get("paid"):
+        P = T["paid"]; f_ = lambda t: time.strftime("%H:%M", time.localtime(t))
+        print(f"  vast charged ${P['dollars']:.2f} {f_(P['from'])}..{f_(P['to'])} (its credit); accounted here ${P['accounted']:.2f}; unaccounted ${P['unaccounted']:.2f}")
     print("  where the billed time went: " + ", ".join(f"{p} {h(T['ph'][p]):.2f} h ({100 * T['ph'][p] / T['billed']:.0f}%)" for p in PH if T["ph"][p] > 0) if T["billed"] else "  no billed time")
     print(f"\n{'instance':28} {'$/h':>6} {'billed':>7} {'eff':>5} {'$':>7} {'waste':>7}  " + " ".join(f"{p:>7}" for p in PH))
     for n, x in sorted(r["inst"].items(), key=lambda kv: -kv[1]["cost"]):

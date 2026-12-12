@@ -46,5 +46,16 @@ assert any("mode:def" in k for k in j), j.keys()
 T_ = r["total"]; near(T_["busy"], 300, "total busy"); near(T_["billed"], 1620, "total billed")
 assert [z["inst"] for z in eff.low_util(c, 5, 20, now=t0 + 1020)] == ["cq-q0"], "low util alert"
 assert eff.low_util(c, 5, 20, now=t0 + 600) == [], "no alert while busy"
+# (a coordinator instance known only from its events: rented +2000, up +2060 at $0.50/h, destroyed +2660, a job +2100..+2400)
+for dt, m in ((2000, "renting for job 9 (perf)"), (2060, "up: RTX 5090 x1 $0.500/h"), (2660, "destroyed: idle")):
+    c.execute("INSERT INTO events VALUES(?,?,?,?)", (t0 + dt, None, "vast:q9", m))
+c.execute("INSERT INTO jobs(id, owner, kind, state, host, created, started, ended, cost) VALUES(9,'me','perf','done','vast:q9',?,?,?,0)", (t0, t0 + 2100, t0 + 2400))
+c.execute("CREATE TABLE IF NOT EXISTS spend(t REAL PRIMARY KEY, credit REAL, burn REAL, by TEXT)")
+c.execute("INSERT INTO spend VALUES(?,?,?,?)", (t0 + 100, 10.0, 0, "{}")); c.execute("INSERT INTO spend VALUES(?,?,?,?)", (t0 + 6900, 9.0, 0, "{}"))
+r = eff.account(cfg, c, t0 - 10, t0 + 7000, now=t0 + 7000)
+q = r["inst"]["cq-q9"]; ph = q["ph"]
+near(q["billed"], 660, "q9 billed"); near(q["cost"], 0.5 * 660 / 3600, "q9 cost")
+assert abs(ph["boot"] - 60) <= 60 and abs(ph["unknown"] - 300) <= 60 and abs(ph["idle"] - 300) <= 60, ph
+P = r["total"]["paid"]; near(P["dollars"], 1.0, "paid"); assert 0 < P["accounted"] < 1 and abs(P["unaccounted"] - (1 - P["accounted"])) < 1e-9, P
 print("PASS")
 EOF
