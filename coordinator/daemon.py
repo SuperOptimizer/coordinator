@@ -135,6 +135,7 @@ def fits(cfg, s, h):
     if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
     if float(s.get("vram") or 0) * 1024 > float(info.get("gpu_ram") or 1e9): return False
     if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
+    if s.get("ondemand") and info.get("bid"): return False   # (preempted once: on-demand instances only)
     return True
 
 def finish(cfg, c, j, rc, t0, t1, state=None):
@@ -193,7 +194,14 @@ def reap(cfg, c, vs):
             if alive(j["pid"], j["pstart"]):
                 try: os.killpg(j["pid"], 15)
                 except ProcessLookupError: pass
-            if j["tries"] < 2 and j["state"] == "running":
+            why = vs.get(h["name"].split(":", 1)[1], ("gone",))[0] if lost and h else None
+            if why == "preempted" and j["state"] == "running":
+                # (outbid on an interruptible instance: not the job's fault, so not one of its tries; its next placement is
+                # an on-demand instance of the same GPU class, which cannot be outbid)
+                sp = json.loads(j["spec"]); sp["ondemand"] = True
+                c.execute("UPDATE jobs SET state='queued', host=NULL, spec=?, created=created-86400 WHERE id=?", (json.dumps(sp), j["id"]))
+                ev(c, "host preempted: requeued for an on-demand instance", j["id"], j["host"])
+            elif j["tries"] < 2 and j["state"] == "running":
                 c.execute("UPDATE jobs SET state='queued', host=NULL, tries=tries+1, created=created-86400 WHERE id=?", (j["id"],))
                 ev(c, "host lost: requeued" if lost else "runner lost: requeued", j["id"], j["host"])
             else: finish(cfg, c, j, -1, j["started"] or time.time(), time.time(), "cancelled" if j["state"] == "cancelling" else "failed")
@@ -299,7 +307,8 @@ def scale(cfg, c, want, vs):
     renting = sum(1 for h in vh if h["state"] == "renting")
     seen = set(); why = []
     for j, s in want:
-        shape = (tuple(gpus(cfg, s) or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0), tuple(sorted(s.get("require") or ())))
+        shape = (tuple(gpus(cfg, s) or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0), tuple(sorted(s.get("require") or ())),
+                 bool(s.get("ondemand")))
         if shape in seen: continue   # (one rental per shape a pass: the next pass sees it renting)
         why.append(f"job {j['id']} ({s['kind']} {shape}): ")
         if any(fits(cfg, s, h) for h in vh): why[-1] += "a host fits"; continue   # (a host came up this pass: the next pass places the job there)
@@ -319,7 +328,7 @@ def scale(cfg, c, want, vs):
         while f"vast:q{k}" in names: k += 1
         name = f"q{k}"
         kd = cfg["kinds"].get(s["kind"], {})
-        want_ = {"gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
+        want_ = {"ondemand": bool(s.get("ondemand")), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
                  "require": s.get("require") or []}
         os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
         try: os.remove(os.path.join(cfg["state_dir"], "vast", name, "ssh"))
