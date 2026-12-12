@@ -411,6 +411,11 @@ def alerts(cfg, st):
         if x["state"] == "unhealthy": A.append(["bad", f"slot {x['name']} unhealthy: {x.get('health') or ''}"])
         if x["kind"] == "vast" and x["state"] == "idle" and now - (x["used"] or now) > T["instance_idle_min"] * 60:
             A.append(["warn", f"{x['name']} idle {(now - x['used']) / 60:.0f} min at ${x['rate']:.3f}/h"])
+    # (an instance that dropped mid-job, last 30 min: the daemon requeued the job; this says so)
+    try:
+        for e in db(cfg["state_dir"]).execute("SELECT * FROM events WHERE t > ? AND msg LIKE 'LOST mid-job%' ORDER BY t DESC LIMIT 5", (now - 1800,)):
+            A.append(["warn", f"{e['host']} {e['msg'][0].lower() + e['msg'][1:]} {(now - e['t']) / 60:.0f} min ago; the job was requeued"])
+    except Exception: pass
     for i in C["instances"]:
         o = i.get("owner") or {}
         if i["status"] == "running" and not o.get("live") and now - (i.get("start") or now) > 300:

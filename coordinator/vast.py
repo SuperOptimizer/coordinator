@@ -83,6 +83,7 @@ class Vast:
 
     def state(self, i):
         st = (i.get("actual_status") or i.get("cur_state") or "?").lower()
+        if st == "offline": return st   # (the machine dropped off vast: not an outbid, its machine's fault)
         return "preempted" if i.get("is_bid") and st not in ("running", "loading", "created") else st
 
     def refresh(self):

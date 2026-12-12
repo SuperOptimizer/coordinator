@@ -180,7 +180,10 @@ def reap(cfg, c, vs):
                 ev(c, "host lost: requeued" if lost else "runner lost: requeued", j["id"], j["host"])
             else: finish(cfg, c, j, -1, j["started"] or time.time(), time.time(), "cancelled" if j["state"] == "cancelling" else "failed")
             if h:
-                if lost: c.execute("UPDATE hosts SET state='lost', job=NULL, preempts=preempts+1 WHERE name=?", (h["name"],))
+                if lost:   # (why, for the ban and the alert: offline - the machine dropped - or preempted, exited, gone)
+                    hi = json.loads(h["info"] or "{}"); hi["lost"] = vs.get(h["name"].split(":", 1)[1], ("gone",))[0]; hi["lost_t"] = time.time(); hi["lost_job"] = j["id"]
+                    c.execute("UPDATE hosts SET state='lost', job=NULL, preempts=preempts+1, info=? WHERE name=?", (json.dumps(hi), h["name"]))
+                    ev(c, f"LOST mid-job: {hi['lost']} (job {j['id']})", j["id"], h["name"])
                 else: c.execute("UPDATE hosts SET state='idle', job=NULL, fails=fails+1 WHERE name=?", (h["name"],))
 
 def place(cfg, c):
@@ -252,6 +255,8 @@ def scale(cfg, c, want, vs):
             hi = json.loads(h["info"] or "{}")
             if hi.get("health") and hi.get("machine"):   # (its preflight refused: that machine is not rented again)
                 Vast(cfg).ban(hi["machine"]); ev(c, f"blacklisted machine {hi['machine']}: unhealthy", host=h["name"])
+            elif hi.get("lost") in ("offline", "gone") and hi.get("machine"):   # (dropped mid-job: left out as a slow start is)
+                Vast(cfg).ban(hi["machine"], hours=V.get("slow_ban_hours", 2)); ev(c, f"left out machine {hi['machine']} {V.get('slow_ban_hours', 2)} h: {hi['lost']} mid-job", host=h["name"])
             Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             ev(c, "destroyed: " + ("lost" if h["state"] == "lost" else "failing" if h["fails"] >= 3 else "idle"), host=h["name"])
     # (a kind over its max_instances - the max lowered, or hosts adopted: its extra instances drain - no new jobs,
