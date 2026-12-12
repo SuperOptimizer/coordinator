@@ -23,7 +23,10 @@ and the site's own typed panels. Everything site-specific comes from config [web
                                                 "failed": [...], "warm": hit fraction}
 Thresholds: [web.thresholds] gpu_idle_min (5), queue_stall_min (30), agent_silent_min (60), instance_idle_min (10)."""
 import glob, json, os, re, subprocess, threading, time
-from coordinator.common import db
+import contextlib, sqlite3
+from coordinator.common import rdb as db
+W = threading.Lock()   # (the dashboard's writes, one at a time on its shared connection)
+_try = lambda: contextlib.suppress(sqlite3.OperationalError)
 
 C = {"host": {}, "gpu": {}, "dstate": [], "market": {}, "landings": {}, "json": {}, "alerts_cmd": {}, "gatehist": [],
      "instances": [], "idle_since": {}}
@@ -44,9 +47,10 @@ def record(kv):
     """samples for the charts' history (STATE/q.db hist: kept 15 days)"""
     if not kv or "_cfg" not in C: return
     c = db(C["_cfg"]["state_dir"]); now = time.time()
-    c.executemany("INSERT INTO hist VALUES(?,?,?)", [(now, k, float(v)) for k, v in kv.items() if isinstance(v, (int, float))])
-    if now - C.get("pruned", 0) > 3600:
-        c.execute("DELETE FROM hist WHERE t < ?", (now - 15 * 86400,)); C["pruned"] = now
+    with W, _try():   # (best-effort: a sample lost to a busy q.db is a gap in a chart, the daemon must never wait on it)
+        c.executemany("INSERT INTO hist VALUES(?,?,?)", [(now, k, float(v)) for k, v in kv.items() if isinstance(v, (int, float))])
+        if now - C.get("pruned", 0) > 3600:
+            C["pruned"] = now; c.execute("DELETE FROM hist WHERE t < ?", (now - 15 * 86400,))
 
 def sample(cfg, cache):   # every 60 s: GPU use per GPU, jobs running and queued, GPUs busy
     kv = {}
@@ -135,14 +139,14 @@ def host(cfg):
 # ---------------------------------------------------------------- money over time
 def sample_spend(cfg, money):
     if not money or "credit" not in money: return
-    c = db(cfg["state_dir"]); schema(c)
+    c = db(cfg["state_dir"])
     last = c.execute("SELECT max(t) t FROM spend").fetchone()["t"] or 0
     if time.time() - last < 300: return
-    c.execute("INSERT OR REPLACE INTO spend VALUES(?,?,?,?)", (time.time(), money["credit"], money["burn"], json.dumps(money["by_purpose"])))
+    with W, _try(): c.execute("INSERT OR REPLACE INTO spend VALUES(?,?,?,?)", (time.time(), money["credit"], money["burn"], json.dumps(money["by_purpose"])))
 
 def spend(cfg, money):
     """$/h per purpose over time, cumulative per purpose (the rate integrated), budgets as gauges, the projection"""
-    c = db(cfg["state_dir"]); schema(c); w = cfg["web"]
+    c = db(cfg["state_dir"]); w = cfg["web"]
     rows = c.execute("SELECT * FROM spend WHERE t > ? ORDER BY t", (time.time() - 14 * 86400,)).fetchall()
     series, cum, prev = {}, {}, None
     for r in rows:

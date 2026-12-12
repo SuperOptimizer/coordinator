@@ -6,16 +6,25 @@ def _D(): return cfgmod.load()["state_dir"]
 
 SECRETWORDS = ("TOKEN", "KEY", "SECRET", "PASS", "AUTH", "CRED")
 
-def db(D=None):
+def db(D=None, timeout=60, shared=False):
     D = D or _D()
     os.makedirs(D, exist_ok=True)
-    c = sqlite3.connect(os.path.join(D, "q.db"), timeout=60, isolation_level=None)
+    c = sqlite3.connect(os.path.join(D, "q.db"), timeout=timeout, isolation_level=None, check_same_thread=not shared)
     c.row_factory = sqlite3.Row
     for t in range(50):   # (the WAL switch and the schema: a busy error does not wait for the timeout - retried)
         try: _schema(c); return c
         except sqlite3.OperationalError:
             if t == 49: raise
             time.sleep(0.2)
+
+_rdb = {}
+def rdb(D=None):
+    """The dashboard's one connection, shared by its request threads (one per request would leak: a connection a page
+    and 60 s of waiting each - hundreds of them held the daemon off q.db). A 5 s busy wait: a page never hangs on a lock;
+    its writes (chart history) are best-effort."""
+    D = D or _D()
+    if D not in _rdb: _rdb[D] = db(D, timeout=5, shared=True)
+    return _rdb[D]
 
 def _schema(c):
     c.execute("PRAGMA journal_mode=WAL")

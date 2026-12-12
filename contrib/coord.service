@@ -2,6 +2,7 @@
 [Unit]
 Description=coordinator scheduler
 [Service]
+TimeoutStopSec=15
 ExecStart=/usr/bin/env python3 %h/coordinator/coordinator/cli.py daemon
 Restart=always
 RestartSec=5

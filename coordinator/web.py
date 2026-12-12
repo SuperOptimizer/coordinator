@@ -5,7 +5,7 @@ landings, the market, countdowns, typed site panels), run feeds (JSON-lines file
 (config [web.panels]: NAME = "shell command", run every 30 s - e.g. a gate queue's listing). Nothing secret is served:
 env values whose names look secret are redacted, and panels' output is passed through the same filter."""
 import glob, http.server, json, os, re, subprocess, threading, time
-from coordinator.common import db, redact
+from coordinator.common import rdb as db, redact
 
 CACHE = {"money": None, "gpus": {}, "panels": {}}
 SECRET_RE = re.compile(r"(hf_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|[A-Fa-f0-9]{48,})")

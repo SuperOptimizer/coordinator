@@ -1,6 +1,7 @@
 [Unit]
 Description=coordinator dashboard (127.0.0.1)
 [Service]
+TimeoutStopSec=15
 ExecStart=/usr/bin/env python3 %h/coordinator/coordinator/cli.py web
 Restart=always
 RestartSec=5
