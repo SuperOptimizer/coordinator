@@ -5,8 +5,8 @@ and the site's own typed panels. Everything site-specific comes from config [web
   cgroups = {NAME = "/sys/fs/cgroup/..."}      memory per cgroup (current, max)
   disks = ["/", "/data"]                        disk use
   countdowns = [{name = "...", t = "2027-01-10"}]
-  milestones = "PATH.json"                      [{id, name, date, status}] maintained by whoever owns the plan
-  best = {project = "...", harness = "mean(a.auc,b.auc)"}   the best checkpoint row, from the run tracker
+  milestones = "PATH.json" | "cmd:SHELL"       [{id, name, date, status}] maintained by whoever owns the plan
+  best = {project = "...", harness = "mean(a.auc,b.auc)" | [...]}   the best checkpoint row (a list: the first that scores)
   budgets = [{name, dollars, start_credit}]     gauges (a budget not started: no start_credit)
   phase_end = "2027-01-10"                      projected spend to then, at the current burn
   repos = {NAME = "git URL"}                    landings: main's last commits (mirrors under STATE/mirrors)
@@ -150,6 +150,13 @@ def market(cfg):
         out[m["name"]] = r
     C["market"] = {"t": time.time(), "rows": out}
 
+def lockhash(t):
+    """a lock file's hash as its tools compute it: comments, blank lines and runs of blanks dropped, then sha256
+    (sed 's/#.*//' | tr '\\t' ' ' | tr -s ' ' | sed 's/^ //;s/ $//' | grep -v '^$' | sha256sum)"""
+    import hashlib
+    ls = [re.sub(" +", " ", l.split("#", 1)[0].replace("\t", " ")).strip() for l in t.splitlines()]
+    return hashlib.sha256("".join(l + "\n" for l in ls if l).encode()).hexdigest() if t.strip() else ""
+
 def landings(cfg):
     w = cfg["web"]; d = os.path.join(cfg["state_dir"], "mirrors"); os.makedirs(d, exist_ok=True); out = {}
     for n, url in w.get("repos", {}).items():
@@ -164,7 +171,7 @@ def landings(cfg):
             if len(x) < 4: continue
             r = {"sha": x[0][:10], "t": int(x[1]), "author": x[2][:20], "subject": x[3][:120]}
             if lf and sh(["git", "-C", m, "diff-tree", "--no-commit-id", "--name-only", "-r", x[0], "--", lf], 30).strip():
-                r["lock"] = sh(["git", "-C", m, "rev-parse", f"{x[0]}:{lf}"], 30).strip()[:12]
+                r["lock"] = lockhash(sh(["git", "-C", m, "show", f"{x[0]}:{lf}"], 30))[:12]
             cs.append(r)
         out[n] = cs
     C["landings"] = {"t": time.time(), "repos": out}
@@ -243,20 +250,27 @@ def prize(cfg, c):
     for d in w.get("countdowns", []):
         try: out["countdowns"].append({"name": d["name"], "t": time.mktime(time.strptime(d["t"], "%Y-%m-%d"))})
         except Exception: pass
-    if w.get("milestones"):
-        try: out["milestones"] = json.load(open(os.path.expanduser(w["milestones"])))
-        except Exception as e: out["milestones"] = [{"id": "-", "name": f"({os.path.basename(w['milestones'])}: {e})"[:120]}]
+    if w.get("milestones"):   # (a JSON file; or "cmd:SHELL" printing that JSON, run at most every 5 min)
+        src = w["milestones"]
+        try:
+            if src.startswith("cmd:"):
+                if time.time() - C.get("ms_t", 0) > 300: C["ms"] = json.loads(sh(src[4:], 60) or "[]"); C["ms_t"] = time.time()
+                out["milestones"] = C.get("ms", [])
+            else: out["milestones"] = json.load(open(os.path.expanduser(src)))
+        except Exception as e: out["milestones"] = [{"id": "-", "name": f"(milestones: {e})"[:120]}]
     b = w.get("best")
     if b:
         from coordinator import runs as R
-        rows = []
-        try:
-            for r in c.execute("SELECT id FROM runs WHERE project=?", (b["project"],)):
-                rows += R.harness_rows(c, r["id"], b["harness"])
-        except Exception: pass
-        if rows:
-            v, rid, st, ck, sc = max(rows, key=lambda x: x[0])
-            out["best"] = {"value": v, "expr": b["harness"], "run": rid, "step": st, "ckpt": ck, "scores": sc}
+        # (harness: an expression, or a list tried in order - the first any checkpoint has: mean(a,b) before a alone)
+        for hx in ([b["harness"]] if isinstance(b["harness"], str) else b["harness"]):
+            rows = []
+            try:
+                for r in c.execute("SELECT id FROM runs WHERE project=?", (b["project"],)):
+                    rows += R.harness_rows(c, r["id"], hx)
+            except Exception: pass
+            if rows:
+                v, rid, st, ck, sc = max(rows, key=lambda x: x[0])
+                out["best"] = {"value": v, "expr": hx, "run": rid, "step": st, "ckpt": ck, "scores": sc}; break
     return out
 
 def perf(cfg, c):
