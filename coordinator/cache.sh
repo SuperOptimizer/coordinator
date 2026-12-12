@@ -11,7 +11,7 @@
 # $COORD_CACHE_REPO names a private Hugging Face repo ("OWNER/NAME"; "datasets/OWNER/NAME" for a dataset), that repo:
 # blobs as b/XX/SHA.zst (zstd, through HF's LFS), records as k/XX/KEY. A remote read fills the local layer. Blobs go up
 # when put, unlinked from the tree until a commit; one commit per record write (or flush) names them all, so a build
-# makes one commit, not one per output (HF limits commits per hour).
+# makes one commit a 100 entries, not one per output (HF limits commits per hour). Records are files of the commit, not LFS.
 # The token: a header file $HF_HDR ("Authorization: Bearer ...", mode 600) or a token file $HF_TOKEN_FILE, read by
 # curl from a file: never on a command line or in the environment.
 set -u
@@ -61,10 +61,26 @@ lfsput() {
 flush() {
     [ -n "$R" ] && [ -s "$D/pending" ] || return 0
     mv "$D/pending" "$T.c" 2>/dev/null || return 0
-    { echo "{\"key\":\"header\",\"value\":{\"summary\":\"coord cache: $(wc -l < "$T.c") entries\"}}"
-      awk '!seen[$1]++ { printf "{\"key\":\"lfsFile\",\"value\":{\"path\":\"%s\",\"algo\":\"sha256\",\"oid\":\"%s\",\"size\":%s}}\n", $1, $2, $3 }' "$T.c"; } |
-        curl -sf -m 300 --retry 2 -H @"$H" -H 'Content-Type: application/x-ndjson' --data-binary @- "$API/commit/main" -o /dev/null ||
-        { cat "$T.c" >> "$D/pending"; echo "coord cache: commit failed; kept pending" >&2; return 1; }
+    # (each path once, the last write winning; then commits of COORD_CACHE_CHUNK paths (100): one commit of a build's
+    # ~400 took over 10 min and could time out whole - a chunk that fails goes back to pending alone)
+    awk '{ l[$1] = $0; if (!($1 in o)) { o[$1] = ++n; k[n] = $1 } } END { for (i = 1; i <= n; i++) print l[k[i]] }' "$T.c" > "$T.u"
+    split -l "${COORD_CACHE_CHUNK:-100}" "$T.u" "$T.k" || { cat "$T.c" >> "$D/pending"; return 1; }
+    bad=0
+    for ch in "$T".k*; do
+        # (a blob: an LFS pointer ("PATH OID SIZE"); a record: a file of the commit itself, its bytes base64 from the local
+        # layer ("PATH @k KEY") - small, no LFS upload, nothing for HF to verify)
+        { echo "{\"key\":\"header\",\"value\":{\"summary\":\"coord cache: $(wc -l < "$ch") entries\"}}"
+          while read -r p a b; do
+              if [ "$a" = @k ]; then
+                  [ -f "$D/k/$b" ] || continue
+                  printf '{"key":"file","value":{"path":"%s","encoding":"base64","content":"%s"}}\n' "$p" "$(base64 < "$D/k/$b" | tr -d '\n')"
+              else printf '{"key":"lfsFile","value":{"path":"%s","algo":"sha256","oid":"%s","size":%s}}\n' "$p" "$a" "$b"; fi
+          done < "$ch"; } > "$T.n"
+        curl -sf -m 600 --retry 2 -H @"$H" -H 'Content-Type: application/x-ndjson' --data-binary @"$T.n" "$API/commit/main" -o /dev/null ||
+            { cat "$ch" >> "$D/pending"; bad=1; }
+        rm -f "$ch"
+    done
+    [ $bad = 0 ] || { echo "coord cache: a commit failed; its entries kept pending" >&2; return 1; }
 }
 out() { if [ "${1:--}" = - ]; then cat "$2"; else cp "$2" "$1.t$$" && mv "$1.t$$" "$1"; fi; }
 
@@ -96,8 +112,9 @@ put)
         p=$(rpath $sub "$h") up=1
         # (a blob the repo has is not sent again; a record always is: last write wins)
         if [ $sub = b ] && [ -n "$(echo "$p" | present)" ]; then up=; fi
-        if [ -n "$up" ]; then
-            if [ $sub = b ]; then zstd -q -12 -T0 -c "$D/b/$h" > "$T.z" || exit 1; else cp "$D/k/$h" "$T.z"; fi
+        if [ -n "$up" ] && [ $sub = k ]; then echo "$p @k $h" >> "$D/pending"   # (a record: in the commit itself)
+        elif [ -n "$up" ]; then
+            zstd -q -12 -T0 -c "$D/b/$h" > "$T.z" || exit 1
             r=$(lfsput "$T.z") || { echo "coord cache: upload of $p failed" >&2; exit 1; }
             echo "$p $r" >> "$D/pending"
         fi

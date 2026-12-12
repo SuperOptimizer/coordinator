@@ -54,6 +54,9 @@ class H(http.server.BaseHTTPRequestHandler):
             n = 0
             for l in b.decode().splitlines():
                 e = json.loads(l)
+                if e["key"] == "file":
+                    import base64; v = e["value"]; b = base64.b64decode(v["content"]); oid = hashlib.sha256(b).hexdigest()
+                    open(f"{D}/obj/{oid}", "wb").write(b); tree[v["path"]] = oid; n += 1; log.write(f"tree {v['path']}\n")
                 if e["key"] == "lfsFile":
                     v = e["value"]
                     if not os.path.exists(f"{D}/obj/{v['oid']}"): return self.reply(400, b'{"error":"missing object"}')
@@ -83,12 +86,17 @@ b1=$($C put "$T/big") && b2=$(echo small | $C put -) || fail "remote put"
 $C put "$T/big" > /dev/null || fail "second put"
 echo "$k2 1" | $C put --key "$k2" - || fail "remote put --key"
 [ "$(grep -c '^commit' "$T/hf/log")" = 1 ] || fail "not one commit for the build: $(grep commit "$T/hf/log")"
-[ "$(grep -c '^put' "$T/hf/log")" = 3 ] || fail "objects uploaded: $(grep -c '^put' "$T/hf/log") (want 3: two blobs, one record)"
+[ "$(grep -c '^put' "$T/hf/log")" = 2 ] || fail "LFS uploads: $(grep -c '^put' "$T/hf/log") (want 2: the two blobs; a record is a file of the commit)"
 # (COORD_CACHE_DEFER: records staged, no commit until the build's flush, then one)
 k3=$(printf 'c%.0s' $(seq 64)) k4=$(printf 'd%.0s' $(seq 64))
 echo d | $C put - > /dev/null; echo r3 | COORD_CACHE_DEFER=1 $C put --key "$k3" - && echo r4 | COORD_CACHE_DEFER=1 $C put --key "$k4" - || fail "deferred put --key"
 [ "$(grep -c '^commit' "$T/hf/log")" = 1 ] || fail "a deferred record committed"
 $C flush && [ "$(grep -c '^commit' "$T/hf/log")" = 2 ] || fail "flush: not one commit"
+# (commits in chunks: COORD_CACHE_CHUNK entries each)
+nc=$(grep -c '^commit' "$T/hf/log")
+for i in 1 2 3; do echo "chunk $i" | COORD_CACHE_DEFER=1 $C put - > /dev/null; done
+k5=$(printf 'e%.0s' $(seq 64)); echo r5 | COORD_CACHE_DEFER=1 $C put --key "$k5" -
+COORD_CACHE_CHUNK=2 $C flush && [ "$(grep -c '^commit' "$T/hf/log")" = $((nc + 2)) ] || fail "4 entries in chunks of 2: not 2 commits"
 # (a second machine: nothing local)
 export COORD_CACHE_DIR=$T/m2
 [ "$(printf '%s\n%s\n%s\n' "$b1" "$b2" "$k1" | $C has | sort)" = "$(printf '%s\n%s\n' "$b1" "$b2" | sort)" ] || fail "remote has"
