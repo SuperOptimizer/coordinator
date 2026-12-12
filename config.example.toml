@@ -95,6 +95,7 @@ phase_end = ""                                # YYYY-MM-DD: spend projected to t
 repos = {}                                    # NAME = "git URL": landings (main's last commits)
 lock_files = {}                               # NAME = "path": commits touching it show its hash
 market = []                                   # [{name = "1x", gpu = ["..."], ngpu = 1}]: cheapest offers every 15 min
+agents = []                                   # the agents expected to post `coord note`: listed, "silent" when quiet
 alerts = {}                                   # NAME = "shell command": each output line an alert ("!" first: severe)
 gate_history = ""                             # a shell command printing another gate queue's batches as JSON lines
 [web.thresholds]

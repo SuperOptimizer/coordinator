@@ -184,14 +184,22 @@ const SECS = [
       return ["data", "microbuild"].filter(k => J[k]).map(k => `<h3>${k} <span class=mut>${ago(J[k]._t, s.now)} ago</span></h3>` + jsonpanel(J[k])).join("") +
         Object.entries(J).filter(([k]) => !["data", "microbuild", "winding", "mega_perf", "netperf"].includes(k)).map(([k, v]) => sub("json-" + k, k, jsonpanel(v))).join(""); },
     /^data|microbuild/],
-  ["agents", "Agents", s => { const n = s.notes || []; return `${n.length} agents` + (n[0] ? ` · last note ${ago(n[0].t, s.now)} ago` : "") + ` · ${s.events.length} events`; },
-    s => { const now = s.now;
-      return table(["agent", "", "note"], (s.notes || []).map(n => [esc(n.agent), `<span class=n>${ago(n.t, now)}</span>`, esc(n.text)])) +
+  ["agents", "Agents", s => { const r = agentrows(s), q = r.filter(x => x.silent).length;
+      return !r.length ? "no notes yet; agents post via coord note" : `${r.length - q} of ${r.length} agents heard from in ${SILENT} min` + (q ? ` · ${q} silent` : "") + ` · ${s.events.length} events`; },
+    s => { const now = s.now, r = agentrows(s);
+      return (!r.length ? `<div class=mut>no notes yet; agents post via <code>coord note NAME TEXT</code></div>` :
+        table(["agent", "last note", "note"], r.map(n => [esc(n.agent), n.t ? `<span class="n ${n.silent ? "queued" : ""}">${ago(n.t, now)} ago${n.silent ? " · silent" : ""}</span>` : `<span class="queued">silent (no note)</span>`, esc(n.text || "")]))) +
         sub("events", "events", table(["", "job", "host", "event"], s.events.slice(0, 40).map(e => [`<span class=n>${ago(e.t, now)}</span>`, e.job ?? "", esc(e.host || ""), esc(e.msg)]))) +
         Object.entries(s.panels || {}).map(([k, v]) => sub("panel-" + k, esc(k), `<pre>${esc(v)}</pre>`)).join(""); },
     /agent/],
 ];
 
+const SILENT = 30;
+function agentrows(s) {   // the site's expected agents (silent when no note in SILENT min), then any other that wrote
+  const by = {}; (s.notes || []).forEach(n => by[n.agent] = n);
+  const names = [...(s.agents_expected || []), ...Object.keys(by).filter(k => !(s.agents_expected || []).includes(k))];
+  return names.map(a => { const n = by[a]; return n ? {...n, silent: s.now - n.t > SILENT * 60} : {agent: a, silent: true}; });
+}
 // ---- build the sections once; renders replace only headers' summaries and bodies
 let order = LS("order") || [];
 order = order.filter(id => SECS.some(x => x[0] === id)).concat(SECS.map(x => x[0]).filter(id => !order.includes(id)));

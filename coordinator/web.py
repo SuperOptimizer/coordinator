@@ -95,7 +95,7 @@ def state(cfg):
                        "parent": r["parent"], "tags": r["tags"], "updated": r["updated"], "host": r["host"],
                        "loss": R.last(c, r["id"], "loss/total"), "sps": R.last(c, r["id"], "sps"), "harness": best})
     except Exception: pass
-    st = {"now": now, "tracked": tr, "jobs": jobs, "hosts": hosts, "notes": notes, "events": evs, "money": CACHE["money"],
+    st = {"now": now, "tracked": tr, "agents_expected": cfg["web"].get("agents", []), "jobs": jobs, "hosts": hosts, "notes": notes, "events": evs, "money": CACHE["money"],
             "load": CACHE["gpus"].get("_load"), "runs": runs(cfg), "panels": CACHE["panels"]}
     from coordinator import insight
     try: st.update(insight.view(cfg, st))

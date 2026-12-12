@@ -12,6 +12,7 @@ and the site's own typed panels. Everything site-specific comes from config [web
   repos = {NAME = "git URL"}                    landings: main's last commits (mirrors under STATE/mirrors)
   lock_files = {NAME = "path"}                  per repo: commits touching it show the file's hash (a toolchain lock)
   market = [{name = "5090", gpu = ["RTX 5090"], ngpu = 1}]   the cheapest offers, bid and on-demand, every 15 min
+  agents = ["name", ...]                        the agents expected to post `coord note`: listed, "silent" when quiet
   alerts = {NAME = "shell command"}             each output line is an alert
   json = {NAME = {cmd = "...", every = 300}}    typed panels: {"type": "table", "cols": [...], "rows": [[...]]},
                                                 {"type": "series", "series": {"name": [[x, y], ...]}, "y": "unit"},
@@ -317,8 +318,10 @@ def alerts(cfg, st):
         if m.get("burn", 0) > m["caps"].get("total", 1e9): A.append(["bad", f"burn ${m['burn']:.2f}/h over the total cap ${m['caps']['total']:.2f}/h"])
         for k, v in (m.get("by_purpose") or {}).items():
             if k in m["caps"] and v > m["caps"][k]: A.append(["warn", f"{k} at ${v:.2f}/h over its cap ${m['caps'][k]:.2f}/h"])
-    for n in st["notes"]:   # (an agent that wrote today and has gone quiet)
-        if now - 86400 < n["t"] < now - T["agent_silent_min"] * 60: A.append(["warn", f"agent {n['agent']} silent {(now - n['t']) / 60:.0f} min"])
+    exp = set(st.get("agents_expected") or [])
+    for n in st["notes"]:   # (an agent that wrote today - or one the site expects - and has gone quiet)
+        if (now - 86400 < n["t"] or n["agent"] in exp) and n["t"] < now - T["agent_silent_min"] * 60:
+            A.append(["warn", f"agent {n['agent']} silent {(now - n['t']) / 60:.0f} min"])
     for j in st["jobs"]:
         if j["state"] == "queued" and now - j["created"] > T["queue_stall_min"] * 60 and j["kind"] == "gate":
             A.append(["warn", f"gate job {j['id']} queued {(now - j['created']) / 60:.0f} min"]); break
