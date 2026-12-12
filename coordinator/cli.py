@@ -113,7 +113,7 @@ def submit(a):
     return waitjobs([jid], logs=True) if wait else 0
 
 def row(r):
-    s = json.loads(r["spec"]); t = max((r["ended"] or time.time()) - (r["started"] or r["created"]), 0)
+    s = json.loads(r["spec"]); t = max((r["ended"] or time.time()) - (r["started"] or s.get("submitted") or r["created"]), 0)
     return (f'{r["id"]:>5} {r["state"]:<9} {r["owner"]:<12} {r["kind"]:<6} {r["host"] or "-":<10} {t / 60:6.1f}m '
             f'${r["cost"] or 0:.3f} rc={r["rc"] if r["rc"] is not None else "-"}  {" ".join(s["cmd"])[:70]}')
 
