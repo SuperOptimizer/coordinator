@@ -22,7 +22,9 @@ svg { vertical-align:middle; } .bar { display:inline-block; height:8px; backgrou
       <h2>Agents</h2><table id="notes"></table>
       <h2>Events</h2><table id="events"></table></div>
 </div>
-<h2>Runs</h2><table id="runs"></table>
+<h2>Experiments <span class="mut">(click to plot; several to compare)</span></h2><table id="tracked"></table>
+<div id="plots"></div>
+<h2>Run feeds</h2><table id="runs"></table>
 <div id="panels"></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -64,7 +66,39 @@ function render(s) {
         `<td>${l.loss ? esc(Object.entries(l.loss).map(([k, v]) => k + " " + (+v).toPrecision(3)).join(" ")) : ""}</td><td>${spark(r.loss)}</td>` +
         `<td>${l.sps ?? ""}</td><td class="cmd">${esc(r.ckpt || "")}</td><td class="cmd">${r.scores ? esc(JSON.stringify(r.scores)) : ""}</td>` +
         `<td class="${r.end ? (r.end.event === "error" ? "failed" : "done") : ""}">${r.end ? esc(r.end.event) : ago(r.t, now)}</td></tr>`; }).join("");
+  $("tracked").innerHTML = !(s.tracked || []).length ? "" : "<tr><th></th><th>run</th><th>project</th><th>kind</th><th>state</th><th>step</th><th>loss</th><th>samples/s</th><th>last harness</th><th>parent</th><th>tags</th><th>updated</th></tr>" +
+    s.tracked.map(r => `<tr style="cursor:pointer" onclick="toggle('${esc(r.id)}')"><td>${sel.has(r.id) ? "●" : "○"}</td><td>${esc(r.id)}</td><td>${esc(r.project)}</td><td>${esc(r.kind)}</td>` +
+      `<td class="${r.state === "error" ? "failed" : r.state === "done" ? "done" : "running"}">${esc(r.state)}</td><td>${r.step ?? ""}</td><td>${r.loss == null ? "" : (+r.loss).toPrecision(4)}</td>` +
+      `<td>${r.sps ?? ""}</td><td class="cmd">${r.harness ? esc(Object.entries(r.harness.scores).map(([k, v]) => k + " " + (typeof v === "object" && v.auc != null ? (+v.auc).toFixed(3) : "")).join(" ")) : ""}</td>` +
+      `<td>${esc(r.parent || "")}</td><td>${esc(r.tags || "")}</td><td class="mut">${ago(r.updated, now)}</td></tr>`).join("");
   $("panels").innerHTML = Object.entries(s.panels || {}).map(([k, v]) => `<h2>${esc(k)}</h2><pre>${esc(v)}</pre>`).join("");
+}
+const sel = new Set(), palette = ["#2a5fa8", "#c4572a", "#2f7d4f", "#8a4fb0", "#a8741a", "#3a8f9a"];
+function toggle(id) { sel.has(id) ? sel.delete(id) : sel.add(id); plots(); }
+function lineplot(title, sets) {
+  const all = sets.flatMap(s => s.pts).filter(p => p[1] != null && isFinite(p[1])); if (all.length < 2) return "";
+  const xs = all.map(p => p[0]), ys = all.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const W = 360, H = 130, X = x => 40 + (x - x0) / ((x1 - x0) || 1) * (W - 50), Y = y => 10 + (1 - (y - y0) / ((y1 - y0) || 1)) * (H - 30);
+  const paths = sets.map((s, i) => `<path d="${s.pts.filter(p => p[1] != null).map((p, j) => (j ? "L" : "M") + X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join("")}" fill="none" stroke="${palette[i % palette.length]}" stroke-width="1.5"><title>${esc(s.name)}</title></path>`).join("");
+  return `<div style="display:inline-block;margin:0 18px 12px 0"><div class="mut">${esc(title)}</div><svg width="${W}" height="${H}">` +
+    `<text x="0" y="14" font-size="10" fill="currentColor">${(+y1).toPrecision(3)}</text><text x="0" y="${H - 20}" font-size="10" fill="currentColor">${(+y0).toPrecision(3)}</text>` +
+    `<text x="40" y="${H - 4}" font-size="10" fill="currentColor">${x0}</text><text x="${W - 40}" y="${H - 4}" font-size="10" fill="currentColor">${x1}</text>${paths}</svg></div>`;
+}
+async function plots() {
+  const ids = [...sel]; if (!ids.length) { $("plots").innerHTML = ""; return; }
+  const rs = await Promise.all(ids.map(id => fetch("/api/run?id=" + encodeURIComponent(id)).then(r => r.json())));
+  const keys = [...new Set(rs.flatMap(r => Object.keys(r.series || {})))].sort();
+  let h = `<div class="mut">${rs.map((r, i) => `<span style="color:${palette[i % palette.length]}">■</span> ${esc(r.id)}`).join("  ")}</div>`;
+  h += keys.map(k => lineplot(k, rs.map(r => ({name: r.id, pts: (r.series || {})[k] || []})))).join("");
+  for (const r of rs) {
+    if (!(r.harness || []).length) continue;
+    const items = [...new Set(r.harness.flatMap(x => Object.keys(x.scores)))].sort();
+    const cols = [...new Set(r.harness.flatMap(x => Object.values(x.scores).flatMap(v => typeof v === "object" ? Object.keys(v) : [])))].filter(c => c !== "k").sort();
+    h += `<h2>harness: ${esc(r.id)}</h2><table><tr><th>step</th><th>checkpoint</th>${items.map(it => cols.map(c => `<th>${esc(it)}.${esc(c)}</th>`).join("")).join("")}</tr>` +
+      r.harness.map(x => `<tr><td>${x.step ?? ""}</td><td class="cmd">${esc(x.ckpt)}</td>${items.map(it => cols.map(c => { const v = (x.scores[it] || {})[c]; return `<td>${typeof v === "number" ? v.toFixed(4) : ""}</td>`; }).join("")).join("")}</tr>`).join("") + "</table>";
+    h += `<details><summary class="mut">config, shas, data, artifacts: ${esc(r.id)}</summary><pre>${esc(JSON.stringify({parent: r.parent, lock: r.lock, shas: r.shas, data: r.data, config: r.config, jobs: r.jobs, artifacts: r.artifacts, notes: r.notes}, null, 1))}</pre></details>`;
+  }
+  $("plots").innerHTML = h;
 }
 async function tick() {
   try { const r = await fetch("/api/state", {cache: "no-store"}); render(await r.json()); } catch (e) { $("age").textContent = "(offline)"; }

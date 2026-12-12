@@ -83,7 +83,18 @@ def state(cfg):
                       "ngpu": info.get("num_gpus"), "gpu": CACHE["gpus"].get(h["name"])})
     notes = [dict(r) for r in c.execute("SELECT * FROM notes ORDER BY t DESC")]
     evs = [dict(r) for r in c.execute("SELECT * FROM events ORDER BY t DESC LIMIT 60")]
-    return {"now": now, "jobs": jobs, "hosts": hosts, "notes": notes, "events": evs, "money": CACHE["money"],
+    from coordinator import runs as R
+    tr = []
+    try:
+        for r in c.execute("SELECT * FROM runs ORDER BY updated DESC LIMIT 100"):
+            best = None
+            for h in c.execute("SELECT ckpt, step, scores FROM harness WHERE run=? ORDER BY t DESC LIMIT 1", (r["id"],)):
+                best = {"ckpt": h["ckpt"], "step": h["step"], "scores": json.loads(h["scores"])}
+            tr.append({"id": r["id"], "project": r["project"], "kind": r["kind"], "state": r["state"], "step": r["step"],
+                       "parent": r["parent"], "tags": r["tags"], "updated": r["updated"], "host": r["host"],
+                       "loss": R.last(c, r["id"], "loss/total"), "sps": R.last(c, r["id"], "sps"), "harness": best})
+    except Exception: pass
+    return {"now": now, "tracked": tr, "jobs": jobs, "hosts": hosts, "notes": notes, "events": evs, "money": CACHE["money"],
             "load": CACHE["gpus"].get("_load"), "runs": runs(cfg), "panels": CACHE["panels"]}
 
 PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "dashboard.html")
@@ -93,7 +104,21 @@ def serve(cfg):
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def do_GET(self):
-            if self.path.startswith("/api/state"):
+            if self.path.startswith("/api/run?"):   # (one run: its series, thinned, its harness tables, artifacts)
+                from urllib.parse import parse_qs, urlparse
+                from coordinator import runs as R
+                rid = parse_qs(urlparse(self.path).query).get("id", [""])[0]; c = db(cfg["state_dir"])
+                r = c.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
+                o = {"id": rid, "found": bool(r)}
+                if r:
+                    o.update({k: r[k] for k in ("project", "kind", "parent", "lock", "tags", "notes", "state", "step")})
+                    for k in ("config", "shas", "data", "jobs"): o[k] = json.loads(r[k] or "{}")
+                    o["series"] = {k: [[p[0], p[2]] for p in R.series(c, rid, k, 400)] for k in R.keys(c, rid)}
+                    o["harness"] = [{"ckpt": h["ckpt"], "step": h["step"], "scores": json.loads(h["scores"])}
+                                    for h in c.execute("SELECT * FROM harness WHERE run=? ORDER BY step, t", (rid,))]
+                    o["artifacts"] = [dict(x) for x in c.execute("SELECT kind, url, sha256, step FROM artifacts WHERE run=? ORDER BY t", (rid,))]
+                b = json.dumps(o).encode(); ct = "application/json"
+            elif self.path.startswith("/api/state"):
                 b = json.dumps(state(cfg)).encode(); ct = "application/json"
             elif self.path in ("/", "/index.html"):
                 b = open(PAGE, "rb").read(); ct = "text/html; charset=utf-8"

@@ -31,6 +31,7 @@ DEFAULTS = {
     "repos": {},     # NAME = {url, setup, pre, post}: shell run on the instance in the checkout (see the example)
     "secrets": {},   # NAME = {file, dest, format = "raw" | "bearer-header"}
     "web": {"port": 8765},
+    "runs": {"feeds": []},   # globs of JSON-lines run feeds the daemon ingests (runs.py)
 }
 
 def _merge(a, b):

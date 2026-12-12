@@ -276,6 +276,7 @@ def daemon(cfg):
                   (n, "local", p.get("type") or ("gpu" if "gpu" in p else "cpu"), "idle", time.time(), time.time()))
     c.execute(f"DELETE FROM hosts WHERE kind='local' AND name NOT IN ({','.join('?' * len(cfg['local'])) or 'NULL'})", tuple(cfg["local"]))
     from coordinator import gate as _g; _g.schema(c)
+    from coordinator import runs as _r; _r.schema(c); lastfeed = 0
     print(f"coord daemon {os.getpid()}: state {cfg['state_dir']}, config {cfg['_path']}", flush=True)
     V = None; last = 0
     while True:
@@ -295,6 +296,8 @@ def daemon(cfg):
             from coordinator import gate; gate.tick(cfg, c)
             want = place(cfg, c); scale(cfg, c, want, vs)
             c.execute("COMMIT")
+            if cfg.get("runs", {}).get("feeds") and time.time() - lastfeed > 10:   # (the run feeds, a transaction of their own)
+                c.execute("BEGIN IMMEDIATE"); _r.tail_feeds(c, cfg["runs"]["feeds"]); c.execute("COMMIT"); lastfeed = time.time()
         except Exception as e:
             try: c.execute("ROLLBACK")
             except Exception: pass

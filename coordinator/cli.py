@@ -17,6 +17,11 @@
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
   coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools
   coord note AGENT TEXT               an agent's status line (the dashboard's agents panel)
+  coord run new ID -p PROJECT -k KIND [--parent R] [--job J] [--sha REPO=SHA] [--lock H] [--data NAME=SHA256] [--tag T]
+            [--config FILE] | ls [-p P] [-k K] [--tag T] | show ID | diff A B | tag ID T... | note ID TEXT
+            | art ID URL SHA256 [--kind ckpt] [--step N] | harness ID CKPT JSON|- [--step N]
+            | best --harness ITEM.COL|mean(ITEM.COL,...) | --metric NAME [--max] [-p P]
+  coord metric RUN K=V ... [--step N]  metrics of a run (also fed from JSON-lines files: config [runs] feeds)
   coord gate submit -r REPO -s SHA [-R SRC] [-v K=V] [--land|--shadow] | ls | wait gID...
                                       gate a commit (merged with the queued others onto main; lands on a pass if the
                                       site's [gates.REPO] land is on, else a shadow verdict only)
@@ -178,6 +183,8 @@ from coordinator.daemon import daemon   # noqa: E402
 
 def main(a):
     if not a or a[0] in ("-h", "--help", "help"): print(__doc__); return 0 if a else 2
+    if a[0] in ("run", "metric"):
+        from coordinator import runs; return runs.cli(CFG, db, a[1:] if a[0] == "run" else ["metric"] + a[1:])
     if a[0] == "gate":
         from coordinator import gate; return gate.cli(CFG, a[1:])
     if a[0] == "web":
