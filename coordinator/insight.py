@@ -13,6 +13,7 @@ and the site's own typed panels. Everything site-specific comes from config [web
   lock_files = {NAME = "path"}                  per repo: commits touching it show the file's hash (a toolchain lock)
   market = [{name = "5090", gpu = ["RTX 5090"], ngpu = 1}]   the cheapest offers, bid and on-demand, every 15 min
   agents = ["name", ...]                        the agents expected to post `coord note`: listed, "silent" when quiet
+  owner_dirs = {"PREFIX" = "DIR"}               instances of another tool: DIR/NAME/owner holds the owning pid or name
   alerts = {NAME = "shell command"}             each output line is an alert
   json = {NAME = {cmd = "...", every = 300}}    typed panels: {"type": "table", "cols": [...], "rows": [[...]]},
                                                 {"type": "series", "series": {"name": [[x, y], ...]}, "y": "unit"},
@@ -241,12 +242,62 @@ def alertcmds(cfg):
             except Exception: pass
         C["gatehist"] = rows[-60:]
 
+def owner_of(cfg, label):
+    """who holds an instance: ours (cq-*: the coordinator's host and job), else a site directory of owner files
+    ([web] owner_dirs = {"PREFIX" = "DIR"}: DIR/NAME/owner, a pid or a name) - {"by", "live", "what"}"""
+    p = cfg["vast"]["label_prefix"]
+    if label.startswith(p):
+        c = db(cfg["state_dir"]); h = c.execute("SELECT * FROM hosts WHERE name=?", ("vast:" + label[len(p):],)).fetchone()
+        if not h: return {"by": "coordinator", "live": False, "what": "not in the database"}
+        return {"by": "coordinator", "live": True, "what": f"{h['state']}" + (f" job {h['job']}" if h["job"] else "") +
+                f" for {json.loads(h['info'] or '{}').get('for') or '-'}"}
+    for pre, d in cfg["web"].get("owner_dirs", {}).items():
+        if not label.startswith(pre): continue
+        try: o = open(os.path.join(d, label[len(pre):], "owner")).read().split()[0]
+        except Exception: return {"by": "?", "live": False, "what": "no owner file"}
+        if o.isdigit():
+            try: cmd = open(f"/proc/{o}/cmdline").read().replace("\0", " ").strip()
+            except Exception: return {"by": f"pid {o}", "live": False, "what": "its process is gone"}
+            m = re.search(r"intgate[^ ]*\.sh", cmd)
+            return {"by": "gate" if m or label[len(pre):].startswith("gate") else f"pid {o}", "live": True, "what": f"pid {o}: {cmd[:90]}"}
+        return {"by": o, "live": True, "what": "agent " + o}
+    return {"by": "?", "live": False, "what": "unknown label"}
+
+def gpustat(line):
+    """nvidia-smi over the instance's ssh (the account's key, as the pool and the gate use), 15 s at most"""
+    try:
+        o = subprocess.run(["sh", "-c", line + " nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL).stdout
+        rows = [[float(x) for x in l.split(",")] for l in o.splitlines() if l.count(",") == 2]
+        return {"util": sum(r[0] for r in rows) / len(rows), "mem": sum(r[1] for r in rows), "memtot": sum(r[2] for r in rows), "n": len(rows)} if rows else None
+    except Exception: return None
+
 def instances(cfg):
+    """every instance on the account, any label: status, GPUs, rate, uptime, its owner, and GPU use over ssh (60 s)"""
     if not cfg["vast"]["enabled"]: return
     from coordinator.vast import Vast
-    try: C["instances"] = [{"label": i.get("label"), "status": i.get("actual_status"), "rate": i.get("dph_total"),
-                            "start": i.get("start_date"), "gpu": i.get("gpu_name")} for i in Vast(cfg).instances(all_labels=True)]
-    except Exception: pass
+    import concurrent.futures as cf
+    v = Vast(cfg)
+    try: ins = v.instances(all_labels=True)
+    except Exception: return
+    out = []
+    for i in ins:
+        lb = i.get("label") or f"(no label) {i.get('id')}"
+        r = {"label": lb, "id": i.get("id"), "status": i.get("actual_status") or i.get("cur_state"), "rate": i.get("dph_total"),
+             "start": i.get("start_date"), "gpu": i.get("gpu_name"), "ngpu": i.get("num_gpus"), "machine": i.get("machine_id"),
+             "msg": (i.get("status_msg") or "")[:120], "owner": owner_of(cfg, lb)}
+        r["purpose"] = v.purpose_of(lb[len(cfg["vast"]["label_prefix"]):]) if lb.startswith(cfg["vast"]["label_prefix"]) else \
+            "gate" if "gate" in lb else "perf" if "perf" in lb else "pool" if "pool" in lb else "other"
+        r["_ssh"] = v.sshline(i) if r["status"] == "running" else None
+        out.append(r)
+    with cf.ThreadPoolExecutor(8) as ex:
+        fs = {ex.submit(gpustat, r["_ssh"]): r for r in out if r["_ssh"]}
+        for f_, r in fs.items():
+            g = f_.result(); r["gpu_stat"] = g; r["ssh"] = "ok" if g else "no ssh yet"
+    for r in out:
+        r.pop("_ssh", None)
+        if r["status"] != "running": r["ssh"] = r["status"] or "loading"
+    C["instances"] = out
 
 def poller(cfg, cache):
     t = {}; C["_cfg"] = cfg
@@ -361,6 +412,9 @@ def alerts(cfg, st):
         if x["kind"] == "vast" and x["state"] == "idle" and now - (x["used"] or now) > T["instance_idle_min"] * 60:
             A.append(["warn", f"{x['name']} idle {(now - x['used']) / 60:.0f} min at ${x['rate']:.3f}/h"])
     for i in C["instances"]:
+        o = i.get("owner") or {}
+        if i["status"] == "running" and not o.get("live") and now - (i.get("start") or now) > 300:
+            A.append(["bad", f"vast instance {i['label']} is running unclaimed ({o.get('what', '?')}) at ${i['rate'] or 0:.3f}/h"])
         if i["status"] not in ("running", "loading", None):
             A.append(["bad", f"vast instance {i['label']} is {i['status']} (still billing its disk) ${i['rate'] or 0:.3f}/h"])
     m = st.get("money") or {}
@@ -390,6 +444,14 @@ def view(cfg, st):
             "mkt": series(c, "mkt.", 7 * 86400, 3600), "feed": series(c, "feed.", 14 * 86400, 3600)}
     try: nh = [dict(r) for r in c.execute("SELECT agent, t, substr(text, 1, 160) text FROM notes_hist WHERE t > ? ORDER BY t", (now - 86400,))]
     except Exception: nh = []
-    return {"alerts": alerts(cfg, st), "host": C["host"], "hist": hist, "notes_hist": nh, "spend": spend(cfg, st.get("money")), "gates": gates(cfg, c),
+    # (hosts renting: the offer being brought up, its machine, and how long since the request)
+    for x in st["hosts"]:
+        if x["kind"] == "vast" and x["state"] == "renting":
+            try:
+                cj = json.load(open(os.path.join(cfg["state_dir"], "vast", x["name"].split(":", 1)[1], "create.json")))
+                if cj.get("t", 0) >= (x["created"] or 0) - 5: x["renting"] = {"offer": cj.get("offer"), "machine": cj.get("machine"), "gpu": cj.get("gpu"), "rate": cj.get("rate"), "id": cj.get("id"), "since": cj.get("t")}
+            except Exception: pass
+            x["renting_s"] = now - (x["created"] or now)
+    return {"alerts": alerts(cfg, st), "host": C["host"], "hist": hist, "instances": C["instances"], "notes_hist": nh, "spend": spend(cfg, st.get("money")), "gates": gates(cfg, c),
             "landings": C["landings"], "market": C["market"], "prize": prize(cfg, c), "perf": perf(cfg, c),
             "json": {k: v for k, v in C["json"].items()}}

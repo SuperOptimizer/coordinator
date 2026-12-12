@@ -258,17 +258,27 @@ const SECS = [
          (P.best ? `<div>best: ${esc(P.best.run)} step ${P.best.step} ${esc(P.best.ckpt)} = ${(+P.best.value).toFixed(4)} (${esc(P.best.expr)})</div>` : "")); },
    /^$/],
  ["machines", "Machines", s => { const loc = s.hosts.filter(h => h.kind === "local" && h.type !== "cpu"), v = s.hosts.filter(h => h.kind === "vast" && /idle|busy/.test(h.state)), m = s.money || {};
-     return `desk ${loc.filter(h => h.state !== "unhealthy").length}/${loc.length} healthy · vast ${v.length} up` + (m.burn != null ? ` · $${m.burn.toFixed(2)}/h` : ""); },
+     const I = s.instances || [], run = I.filter(i => i.status === "running").length, un = I.filter(i => i.status === "running" && !(i.owner || {}).live).length;
+     return `desk ${loc.filter(h => h.state !== "unhealthy").length}/${loc.length} healthy · vast ${run} running of ${I.length}` + (un ? ` · ${un} unclaimed` : "") + (m.burn != null ? ` · $${m.burn.toFixed(2)}/h` : ""); },
    s => { const H = s.host || {}, now = s.now, tiles = [];
      for (const g of H.gpus || []) { const slot = s.hosts.find(h => h.kind === "local" && h.name === "gpu" + g.index), hh = Object.values(H.health || {}).find(x => x.gpu === g.index);
        const bad = (hh && !hh.ok) || (slot && slot.state === "unhealthy"), u = (g.util || 0) / 100, mf = (g.mem || 0) / (g.memtot || 1);
        tiles.push(`<div class="gpu ${bad ? "bad" : u < .02 && mf < .05 ? "idle" : ""}" ${tip(`desk gpu${g.index} ${g.name}\n${g.util}% · ${gb(g.mem / 1024)}/${gb(g.memtot / 1024)} GB · ${g.temp}°C · ${g.power}/${g.plimit} W · SM ${g.sm_mhz} MHz\nhealth: ${hh ? (hh.ok ? "ok" : hh.why) : "-"} · Xid since boot ${hh ? Object.values(hh.xid || {}).join("") : "-"}${slot ? "\nslot " + slot.state + (slot.job ? " job " + slot.job : "") : ""}`)}>` +
          `<div class="nm">${bad ? '<span class="sym bad">✕</span>' : ""}desk gpu${g.index}</div><div style="display:flex;gap:8px;align-items:center">${ring(u, C(0), Math.round(g.util || 0) + "%")}` +
          `<div class="sm">${g.temp ?? "-"}°C<br>${Math.round(g.power || 0)} W<br>${slot ? esc(slot.state) : ""}</div></div>${bar(mf, C(1))}<div class="sm">${gb(g.mem / 1024)} / ${gb(g.memtot / 1024)} GB</div></div>`); }
-     for (const h of s.hosts.filter(h => h.kind === "vast")) { const g = h.gpu, u = g ? g.util / 100 : 0, mf = g ? g.mem / (g.memtot || 1) : 0;
-       tiles.push(`<div class="gpu ${h.state === "lost" ? "bad" : h.state === "idle" ? "idle" : ""}" ${tip(`${h.name} ${h.type}${h.ngpu > 1 ? " ×" + h.ngpu : ""}\n${h.state}${h.job ? " job " + h.job : ""} · $${(h.rate || 0).toFixed(3)}/h · up ${ago(h.created, now)}`)}>` +
-         `<div class="nm">${esc(h.name)}</div><div style="display:flex;gap:8px;align-items:center">${ring(u, C(0), g ? Math.round(g.util) + "%" : "–")}<div class="sm">${esc((h.type || "").replace("RTX ", ""))}${h.ngpu > 1 ? " ×" + h.ngpu : ""}<br>$${(h.rate || 0).toFixed(2)}/h<br>${esc(h.state)}</div></div>` +
-         `${bar(mf, C(1))}<div class="sm">${g ? gb(g.mem / 1024) + " / " + gb(g.memtot / 1024) + " GB" : "&nbsp;"}</div></div>`); }
+     // every instance on the account (any label): its owner, GPUs, rate, status, uptime; GPU use over ssh
+     const I = s.instances || [], pre = "cq-";
+     for (const i of I) { const g = i.gpu_stat, u = g ? g.util / 100 : 0, mf = g ? g.mem / (g.memtot || 1) : 0, o = i.owner || {};
+       const st = i.status || "loading", up = i.start ? now - i.start : null, bad = st === "running" && !o.live, stopped = !/running|loading|created/.test(st);
+       tiles.push(`<div class="gpu ${bad || stopped ? "bad" : !g ? "idle" : ""}" ${tip(`${i.label} (instance ${i.id}, machine ${i.machine})\n${i.gpu}${i.ngpu > 1 ? " ×" + i.ngpu : ""} · $${(i.rate || 0).toFixed(3)}/h · ${st}${up ? " · up " + dur(up) : ""}\npurpose ${i.purpose} · owner ${o.by || "?"}: ${o.what || ""}${i.msg ? "\n" + i.msg : ""}${g ? `\nGPU ${Math.round(g.util)}% · ${gb(g.mem / 1024)}/${gb(g.memtot / 1024)} GB` : ""}`)}>` +
+         `<div class="nm">${bad || stopped ? '<span class="sym bad">✕</span>' : ""}${esc(i.label.startsWith(pre) ? "vast:" + i.label.slice(3) : i.label)}</div>` +
+         `<div style="display:flex;gap:8px;align-items:center">${ring(u, C(0), g ? Math.round(g.util) + "%" : st === "running" ? "ssh?" : "…")}<div class="sm">${esc((i.gpu || "").replace("RTX ", ""))}${i.ngpu > 1 ? " ×" + i.ngpu : ""}<br>$${(i.rate || 0).toFixed(2)}/h · ${esc(i.purpose)}<br>${esc(g ? (up ? "up " + dur(up) : "") : i.ssh || st)}</div></div>` +
+         `${bar(mf, C(1))}<div class="sm">${g ? gb(g.mem / 1024) + " / " + gb(g.memtot / 1024) + " GB" : esc(st === "running" ? "no ssh yet" : st)} · ${esc(o.by || "?")}</div></div>`); }
+     // the coordinator's rentals in flight: the offer coming up, its machine, seconds since the request
+     for (const h of s.hosts.filter(h => h.kind === "vast" && h.state === "renting")) { const r = h.renting;
+       tiles.push(`<div class="gpu idle" ${tip(`${h.name} renting for ${dur(h.renting_s)}${r ? `\noffer ${r.offer} · machine ${r.machine} · instance ${r.id}\n${r.gpu} $${(r.rate || 0).toFixed(3)}/h, requested ${dur(now - r.since)} ago` : "\nsearching offers"}`)}>` +
+         `<div class="nm">${esc(h.name)}</div><div style="display:flex;gap:8px;align-items:center">${ring(0, C(0), "…")}<div class="sm">renting ${dur(h.renting_s)}<br>${r ? esc((r.gpu || "").replace("RTX ", "")) + " $" + (r.rate || 0).toFixed(2) : "searching"}<br>${r ? "machine " + r.machine : ""}</div></div>` +
+         `${bar(0)}<div class="sm">${r ? "offer " + r.offer : "&nbsp;"}</div></div>`); }
      const cpu = (H.cpu || 0) / 100, ram = H.mem ? 1 - H.mem.avail_gb / H.mem.total_gb : 0;
      const gauges = [["CPU", cpu, `${H.cpu ?? "-"}% of ${H.ncpu} · load ${(H.load || []).join(" ")}`], ["RAM", ram, H.mem ? `${gb(H.mem.total_gb - H.mem.avail_gb)} / ${gb(H.mem.total_gb)} GB` : ""],
        ...Object.entries(H.disks || {}).map(([k, v]) => ["disk " + k, 1 - v.free_gb / v.total_gb, `${gb(v.total_gb - v.free_gb)} / ${gb(v.total_gb)} GB`]),
@@ -281,7 +291,9 @@ const SECS = [
      return `<div class="tiles">${tiles.join("") || "<span class=mut>no GPUs</span>"}</div>` +
        `<h3>This host · up ${dur(H.uptime_s)}</h3><div class="grid3">${gauges.map(([n, f, t]) => `<div ${tip(n + ": " + t)}><div class="mut" style="font-size:12px">${esc(n)} <span style="float:right">${Math.round(f * 100)}%</span></div>${bar(f, statusc(f))}<div class="mut" style="font-size:11px">${esc(t)}</div></div>`).join("")}</div>` +
        `<h3>GPU use, last 24 h</h3>${heat(rows.sort((a, b) => a.label < b.label ? -1 : 1), {foot})}` +
-       raw("machines", table(["host", "state", "type", "$/h", "job", "health"], s.hosts.map(h => [esc(h.name), esc(h.state), esc(h.type), h.rate ? h.rate.toFixed(3) : "", h.job ?? "", esc(h.health || "")]))); },
+       raw("machines", table(["host", "state", "type", "$/h", "job", "health"], s.hosts.map(h => [esc(h.name), esc(h.state), esc(h.type), h.rate ? h.rate.toFixed(3) : "", h.job ?? "", esc(h.health || "")])) +
+         table(["instance", "id", "status", "gpu", "$/h", "up", "purpose", "owner", "GPU use"], (s.instances || []).map(i => [esc(i.label), i.id, esc(i.status), esc(i.gpu) + (i.ngpu > 1 ? " ×" + i.ngpu : ""), fx(i.rate, 3), i.start ? dur(now - i.start) : "",
+           esc(i.purpose), esc(((i.owner || {}).by || "") + ": " + ((i.owner || {}).what || "")), i.gpu_stat ? Math.round(i.gpu_stat.util) + "% " + gb(i.gpu_stat.mem / 1024) + " GB" : esc(i.ssh || "")]))); },
    /GPU|slot|D state|instance|vast:|unhealthy|Xid|RunPod/],
  ["jobs", "Jobs", s => { const c = k => s.jobs.filter(j => j.state === k).length; return `${c("running")} running · ${c("queued")} queued · ${c("failed")} failed (24h) · ${c("done")} done`; },
    s => { const now = s.now, hrs = prefs.jobhrs || 12, t0 = now - hrs * 3600, by = {};
@@ -418,8 +430,9 @@ function strip(s) {
   const failed = G.filter(r => r.verdict === "FAIL" && new Date(r.t * 1000).toDateString() === tday).length;
   const c = ((s.prize || {}).countdowns || [])[0];
   const run = s.jobs.filter(j => j.state === "running").length, q = s.jobs.filter(j => j.state === "queued").length;
-  const busy = (s.host && s.host.gpus || []).filter(g => g.util > 5).length + s.hosts.filter(h => h.kind === "vast" && h.gpu && h.gpu.util > 5).length;
-  const ngpu = (s.host && s.host.gpus || []).length + s.hosts.filter(h => h.kind === "vast" && /idle|busy/.test(h.state)).length;
+  const I = (s.instances || []).filter(i => i.status === "running");
+  const busy = (s.host && s.host.gpus || []).filter(g => g.util > 5).length + I.filter(i => i.gpu_stat && i.gpu_stat.util > 5).reduce((a, i) => a + (i.ngpu || 1), 0);
+  const ngpu = (s.host && s.host.gpus || []).length + I.reduce((a, i) => a + (i.ngpu || 1), 0);
   const tiles = [
     ["$/h", m.burn != null ? "$" + m.burn.toFixed(2) : "–", delta(m.burn, before(tot, 6 * 3600), v => "$" + v.toFixed(2), -1) + `<span class="d mut">vs 6 h</span>`, spark(tot, C(1))],
     ["credit", m.credit != null ? "$" + m.credit.toFixed(2) : "–", "", ""],
