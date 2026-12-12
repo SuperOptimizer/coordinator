@@ -56,7 +56,7 @@ def gate_runs(cfg, t0, t1):
             else: o["iv"].append((a, b, "job", f"gate {run.split('-')[1] if '-' in run else run}: {step}"))
         pu = os.path.join(os.path.dirname(tl), "podusage")
         try:
-            end = max(ends) if ends else os.path.getmtime(tl)
+            end = os.path.getmtime(pu)   # (podusage is written when the pods' time up is measured: "SECONDS" ends there)
             for l in open(pu):
                 p = l.split()
                 n = E.get("pod_prefix", "") + p[0]
@@ -89,15 +89,15 @@ def account(cfg, c, t0, t1, now=None):
         if n in S or not o["billed"]: continue
         a, b, rate = o["billed"]
         S[n] = [{"t": t, "inst": n, "status": "running", "rate": rate, "ngpu": 1, "util": None, "mem": None, "memtot": None, "_synth": 1}
-                for t in range(int(max(a, t0)), int(min(b, t1)), 60)]
+                for t in range(int(max(a, t0)), int(min(b, t1)), 10)]   # (10 s: a gate pod lives ~10 min)
     I = {}; jobs = {}
     for n, ss in S.items():
         iv = sorted(J.get(n, []))
         A = I[n] = {"ph": dict.fromkeys(PH, 0.0), "cost": 0.0, "waste": 0.0, "busy": 0.0, "billed": 0.0, "rate": 0, "synth": bool(ss and ss[0].get("_synth"))}
         up = False
         for k, s in enumerate(ss):
-            nxt = ss[k + 1]["t"] if k + 1 < len(ss) else min(s["t"] + 60, t1)
-            a, b = max(s["t"], t0), min(nxt, s["t"] + 120, t1)
+            nxt = ss[k + 1]["t"] if k + 1 < len(ss) else min(s["t"] + (10 if s.get("_synth") else 60), t1)
+            a, b = max(s["t"], t0), min(nxt, s["t"] + (10 if s.get("_synth") else 120), t1)
             dt = b - a
             if dt <= 0: continue
             st = s["status"]; u = s["util"]; rate = s["rate"] or 0

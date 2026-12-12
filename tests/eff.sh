@@ -10,6 +10,9 @@ e=$((t0 + 4200)); b=$((e - 600))
 printf '# step|host|start|end|exit|note\nprep|pod:g-1|%s|%s|0|ok\nfetch nwc|pod:g-1|%s|%s|0|x\nmode:def|pod:g-1|%s|%s|0|ok\n' \
     $((b + 60)) $((b + 180)) $((b + 60)) $((b + 70)) $((b + 200)) $((b + 380)) > "$T/intgate-abc12345-1-1/time.log"
 echo "g-1 0.360 600 0.1 0.1 0.06" > "$T/intgate-abc12345-1-1/podusage"
+touch -d "@$e" "$T/intgate-abc12345-1-1/podusage"
+# (a step after the pods were measured - the warm cache update - does not move their billed window)
+echo "update warm cache|local|$((e + 300))|$((e + 400))|0|" >> "$T/intgate-abc12345-1-1/time.log"
 cat > "$T/c.toml" <<EOF
 state_dir = "$T/st"
 [vast]
@@ -36,6 +39,7 @@ near(q["billed"], 1020, "billed"); near(q["cost"], 0.36 * 1020 / 3600, "cost"); 
 g = r["inst"]["nwc-g-1"]["ph"]
 assert r["inst"]["nwc-g-1"]["synth"], "gate pod from intgate's record"
 near(g["prep"], 120, "gate prep"); near(g["unknown"], 180, "gate job"); near(sum(g.values()), 600, "gate billed")
+near(g["boot"], 60, "gate boot"); near(g["idle"], 20, "gate idle"); near(g["down"], 220, "gate teardown")
 j = {x["job"]: x for x in r["jobs"]}
 x = j["#7 perf me"]; near(x["frac"], 0.5, "job frac"); near(x["per_busy_h"], 0.72, "$/busy h")
 assert any("mode:def" in k for k in j), j.keys()
