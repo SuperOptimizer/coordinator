@@ -44,7 +44,11 @@ class Vast:
         if f["verified"]: q["verified"] = {"eq": True}
         if f["compute_cap"]: q["compute_cap"] = {"in": f["compute_cap"]}
         names = want.get("gpu") or f["gpu_names"]
+        # ([vast] paused_gpus: GPU names not rented at all - a class under investigation; a -g of only those finds no offer)
+        pz = set(self.c.get("paused_gpus") or [])
+        if pz: names = [x for x in (names or self.c.get("all_gpus") or []) if x not in pz] or ["(paused)"] if names else None
         if names: q["gpu_name"] = {"in": names}
+        elif pz: q["gpu_name"] = {"notin": sorted(pz)}
         gi, go, hrs = self.c["profiles"].get(want.get("profile") or "light", [0, 0, 1])
         out = []
         for o in self.call("POST", "bundles/", q).get("offers", []):
