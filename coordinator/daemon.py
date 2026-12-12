@@ -161,6 +161,9 @@ def finish(cfg, c, j, rc, t0, t1, state=None):
         b = h["builds"] if not s.get("sha") or key in h["builds"].split() else (h["builds"] + " " + key).strip()
         c.execute("UPDATE hosts SET state=CASE WHEN state='busy' THEN 'idle' WHEN state='busydrain' THEN 'draining' ELSE state END, job=NULL, used=?, builds=? WHERE name=?",
                   (time.time(), b, h["name"]))
+        if s.get("keepwarm") and h["kind"] == "vast":   # (submit --keep-warm: kept for its owner's next job, not the idle limit)
+            hi = json.loads(h["info"] or "{}"); hi.update(keep_until=time.time() + 60 * s["keepwarm"], keep_owner=j["owner"])
+            c.execute("UPDATE hosts SET info=? WHERE name=?", (json.dumps(hi), h["name"]))
     dd = os.path.join(cfg["state_dir"], "done", j["owner"]); os.makedirs(dd, exist_ok=True)
     open(os.path.join(dd, str(j["id"])), "w").write(f"{st} {rc} {jd}/out\n")
     ev(c, f"{st} rc={rc} ${cost:.3f}", j["id"], j["host"])
@@ -254,10 +257,24 @@ def rent_main(cfg, name, want, purpose):   # (the renter process: blocking; the 
     try: Vast(cfg).rent(name, want, purpose); return 0
     except Exception as e: print(f"coord: rent {name}: {e}", file=sys.stderr); return 1
 
+def held(cfg, c, now):
+    """idle vast instances kept past the idle limit: those in a --keep-warm window, and one each for the queued jobs that
+    fit an idle instance but wait on their dependencies (about to need it: destroyed now, it would be rented again in
+    minutes). Up with no job was 36% of the coordinator's instance time, 2026-12-11, at a 10 min limit."""
+    idle = sorted(c.execute("SELECT * FROM hosts WHERE kind='vast' AND state='idle'").fetchall(), key=lambda h: -(h["used"] or 0))
+    out = {h["name"] for h in idle if json.loads(h["info"] or "{}").get("keep_until", 0) > now}
+    for r in c.execute("SELECT spec FROM jobs WHERE state='queued' ORDER BY created"):
+        s = json.loads(r["spec"])
+        if not s.get("after") or s.get("where") != "vast": continue
+        h = next((h for h in idle if h["name"] not in out and fits(cfg, s, h)), None)
+        if h: out.add(h["name"])
+    return out
+
 def scale(cfg, c, want, vs):
     if not cfg["vast"]["enabled"]: return
     from coordinator.vast import Vast
     V = cfg["vast"]; now = time.time()
+    HELD = held(cfg, c, now)
     vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
     for h in vh:   # (renters that ended: up, or failed)
         n = h["name"].split(":", 1)[1]
@@ -277,6 +294,8 @@ def scale(cfg, c, want, vs):
             DESTROY.append(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             c.execute("UPDATE hosts SET preempts=preempts+1 WHERE name=?", (h["name"],))
             ev(c, f"destroyed: {vs.get(n, ('gone',))[0]} while idle", host=h["name"])
+        elif h["state"] == "idle" and h["fails"] < 3 and now - (h["used"] or 0) > V["idle_destroy"] and h["name"] in HELD:
+            pass   # (kept: a --keep-warm window, or a queued job that fits it waits on its dependencies)
         elif h["state"] in ("idle", "lost") and (now - (h["used"] or 0) > V["idle_destroy"] or h["fails"] >= 3 or h["state"] == "lost"):
             hi = json.loads(h["info"] or "{}")
             if hi.get("health") and hi.get("machine"):   # (its preflight refused: that machine is not rented again)

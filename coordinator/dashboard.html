@@ -386,6 +386,8 @@ const SECS = [
      return `<div class="grid3"><div>${ring(e, statusc(1 - e), (100 * e).toFixed(0) + "%")} <span class="mut">GPU-busy hours / billed hours, today</span></div>` +
          `<div><div class="mut" style="font-size:12px">GPU-busy / billed</div><div style="font-size:18px;font-weight:600">${h(T.busy).toFixed(2)} h / ${h(T.billed).toFixed(2)} h</div></div>` +
          `<div><div class="mut" style="font-size:12px">billed / not on a busy GPU</div><div style="font-size:18px;font-weight:600">$${T.cost.toFixed(2)} / <span class="bad">$${T.waste.toFixed(2)}</span></div></div></div>` +
+       `<div class="grid3" style="margin-top:6px">${[["up with no job", "idle", "an instance billed with nothing to run: the idle limit, keep-warm, waiting for the next job"], ["boot", "boot", "rented until it answers ssh: billed, nothing runs"], ["prep", "prep", "a gate's prep on a pod: fetch, mcc, cache pull"]].map(([n, k, t]) => { const f = ((T.ph || {})[k] || 0) / T.billed;
+          return `<div ${tip(t)}><div class="mut" style="font-size:12px">${n}, today <span style="float:right">${h((T.ph || {})[k] || 0).toFixed(2)} h</span></div><div style="font-size:22px;font-weight:700" class="${f > .2 ? "bad" : ""}">${(100 * f).toFixed(0)}%</div>${bar(f, statusc(f * 2.5))}</div>`; }).join("")}</div>` +
        (T.paid ? `<div ${tip("vast's credit, sampled every 5 min, against what this accounting puts in the same span; the rest is storage of stopped instances, bandwidth, or instances it does not see")}>vast charged <b>$${T.paid.dollars.toFixed(2)}</b> ${hhmm(T.paid.from)}–${hhmm(T.paid.to)} (its credit) · accounted here $${T.paid.accounted.toFixed(2)} · <span class="${T.paid.unaccounted > 0.1 * T.paid.dollars ? "bad" : "mut"}">unaccounted $${T.paid.unaccounted.toFixed(2)}</span></div>` : "") +
        `<h3>Where today's billed time went, all instances</h3>` + sbars([{label: "all", vals: Object.fromEntries(P.map(p => [PN[p], h((T.ph || {})[p] || 0)]))}], P.map(p => PN[p]), {fmt: v => v.toFixed(2), unit: " h", colors: PC}) +
        `<h3>Each instance today, by phase (hours)</h3>` + sbars((E.inst || []).map(i => ({label: i.name, vals: Object.fromEntries(P.map(p => [PN[p], h(i.ph[p] || 0)])),
@@ -393,8 +395,9 @@ const SECS = [
            P.map(p => PN[p]), {fmt: v => v.toFixed(2), unit: " h", colors: PC}) +
        `<div class="grid"><div><h3>Worst jobs today by $ not on a busy GPU</h3>${hbars((E.jobs || []).filter(j => j.waste != null).slice(0, 10).map(j => ({label: j.job, v: j.waste, c: "var(--warn)",
            tip: `${j.job} on ${j.inst}\n${dur(j.s)} · GPU busy ${(100 * (j.frac || 0)).toFixed(0)}% · $${j.cost.toFixed(3)}` + (j.per_busy_h ? ` · $${j.per_busy_h.toFixed(2)} per GPU-busy h` : "")})), {fmt: v => "$" + v.toFixed(3), lw: 200})}</div>` +
-       `<div><h3>Efficiency per day (%), and $ not on a busy GPU</h3>${lines([{name: "efficiency %", pts: (E.trend || []).map(d => [d.day, 100 * (d.eff || 0)]), c: C(0)},
-           {name: "$ not on a busy GPU", pts: (E.trend || []).map(d => [d.day, d.waste]), c: "var(--crit)", dash: true}], {xtime: true, ymin0: true, yfmt: v => v.toFixed(0)})}</div></div>` +
+       `<div><h3>Per day: GPU-busy, up with no job, boot (% of billed time)</h3>${lines([{name: "GPU busy %", pts: (E.trend || []).map(d => [d.day, 100 * (d.eff || 0)]), c: "var(--good)"},
+           {name: "up, no job %", pts: (E.trend || []).map(d => [d.day, 100 * (d.idle || 0)]), c: "var(--crit)"}, {name: "boot %", pts: (E.trend || []).map(d => [d.day, 100 * (d.boot || 0)]), c: C(2)},
+           {name: "$ not on a busy GPU", pts: (E.trend || []).map(d => [d.day, d.waste]), c: "var(--mut)", dash: true}], {xtime: true, ymin0: true, yfmt: v => v.toFixed(0)})}</div></div>` +
        raw("eff", table(["job", "instance", "time", "GPU busy", "$", "$ not busy", "$ / GPU-busy h"], (E.jobs || []).map(j => [esc(j.job), esc(j.inst), dur(j.s),
            j.frac != null ? (100 * j.frac).toFixed(0) + "%" : "?", "$" + j.cost.toFixed(3), j.waste != null ? "$" + j.waste.toFixed(3) : "?", j.per_busy_h ? "$" + j.per_busy_h.toFixed(2) : "-"]))); },
    /GPU under/],

@@ -16,6 +16,8 @@
       -f FILE      a small file (<= 64 KB) shipped into the checkout         -F PATH  a file to fetch back (repeatable)
       -T TAG       a host capability the job needs (repeatable): prof (GPU counters open), bar1-large, drv-NNN
       -S SECRET    a configured secret put on the instance for the job (ssh stdin, mode 600, deleted after)
+      --keep-warm MIN  keep its instance up to MIN (<= 15) minutes after it, for your next job (submit
+                   again soon: it lands warm, no boot or setup). Without it an idle instance goes after [vast] idle_destroy
       -A           every further `--` group is one arm of an A/B: arms run in turn on one host
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
   coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools | heal SLOT
@@ -78,6 +80,8 @@ def submit(a):
         elif x in ("-g", "--gpu"):   # ("5090" means "RTX 5090")
             spec["gpu"] = [n if not re.fullmatch(r"\d{4}( Ti)?", n) else "RTX " + n for n in v.split(",")]
         elif x == "-a": spec["after"].append(int(v))
+        elif x == "--keep-warm":   # (minutes its instance is kept after it, for the owner's next job: at most 15)
+            spec["keepwarm"] = max(0.0, min(15.0, float(v)))
         elif x == "-F": spec["fetch"].append(v)
         elif x == "-S": spec["secrets"].append(v)
         elif x == "-T": spec.setdefault("require", []).append(v)

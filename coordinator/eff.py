@@ -180,7 +180,8 @@ def trend(cfg, c, days=14, now=None):
     for k in range(days - 1, -1, -1):
         a = day_start(d0 - k * 86400 + 7200)   # (a day's own midnight, DST or not)
         T = account(cfg, c, a, a + 86400, now)["total"]
-        if T["billed"]: out.append({"day": a, "eff": T["eff"], "billed_h": T["billed"] / 3600, "busy_h": T["busy"] / 3600, "cost": T["cost"], "waste": T["waste"]})
+        if T["billed"]: out.append({"day": a, "eff": T["eff"], "billed_h": T["billed"] / 3600, "busy_h": T["busy"] / 3600, "cost": T["cost"], "waste": T["waste"],
+                                    "idle": T["ph"]["idle"] / T["billed"], "boot": T["ph"]["boot"] / T["billed"], "prep": T["ph"]["prep"] / T["billed"]})
     return out
 
 def low_util(c, mins=10, below=20, now=None):
