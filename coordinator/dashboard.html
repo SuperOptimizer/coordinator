@@ -116,7 +116,7 @@ function lines(series, o = {}) {
       g += `<circle cx="${X(q[0])}" cy="${Y(q[1])}" r="6" fill="transparent" ${tip(`${s.name}: ${yf(q[1])}${s.unit || ""}\n${o.xtime ? when(q[0]) : (o.xname || "x") + " " + num(q[0])}`)}/>`; }
     if (p.length <= 2) g += `<circle cx="${X(p[p.length - 1][0])}" cy="${Y(p[p.length - 1][1])}" r="3" fill="${c}"/>`;
   });
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}">${g}</svg>` + (series.length > 1 && o.legend !== false ? legend(series.map((s, i) => [s.name, s.c || C(i), s.dash])) : "");
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W * 1.6}px">${g}</svg>` + (series.length > 1 && o.legend !== false ? legend(series.map((s, i) => [s.name, s.c || C(i), s.dash])) : "");
 }
 // stacked areas over shared x: series [{name, pts}] (missing points = 0)
 function stacked(series, o = {}) {
@@ -135,7 +135,7 @@ function stacked(series, o = {}) {
   const step = Math.max(1, Math.ceil(xs.length / 120));
   for (let j = 0; j < xs.length; j += step) g += `<rect x="${X(xs[j]) - 3}" y="${T}" width="6" height="${H - T - B}" fill="transparent" ${tip(when(xs[j]) + "\n" + series.map((s, i) => `${s.name}: ${(o.yfmt || num)(val[i][j])}`).join("\n") + `\ntotal: ${(o.yfmt || num)(top[j])}`)}/>`;
   g += `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="var(--axis)"/>`;
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}">${g}</svg>` + legend(series.map((s, i) => [s.name, C(s.slot ?? i)]));
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W * 1.6}px">${g}</svg>` + legend(series.map((s, i) => [s.name, C(s.slot ?? i)]));
 }
 // horizontal bars: items [{label, v, c, tip, ref}], o {unit, max, fmt}
 function hbars(items, o = {}) {
@@ -148,7 +148,7 @@ function hbars(items, o = {}) {
     g += `<rect x="${LW}" y="${y + 3}" width="${Math.max(X(it.v) - LW, 2)}" height="${rh - 7}" rx="3" fill="${it.c || C(0)}" ${tip(it.tip || `${it.label}: ${f(it.v)}${o.unit || ""}`)}/>`;
     if (it.ref != null) g += `<line x1="${X(it.ref)}" x2="${X(it.ref)}" y1="${y + 1}" y2="${y + rh - 2}" stroke="var(--fg)" stroke-width="2" ${tip(`${it.label} ${o.refname || "floor"}: ${f(it.ref)}${o.unit || ""}`)}/>`;
     g += `<text x="${X(Math.max(it.v, it.ref || 0)) + 4}" y="${y + 12}">${f(it.v)}${o.unit || ""}${it.note ? " " + esc(it.note) : ""}</text>`; });
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}">${g}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${g}</svg>`;
 }
 // grouped bars: rows [{label, vals {key: v}}], keys [..] (slots in order)
 function gbars(rows, keys, o = {}) {
@@ -160,7 +160,7 @@ function gbars(rows, keys, o = {}) {
     g += `<text x="${LW - 6}" y="${y + gh / 2 + 2}" text-anchor="end">${esc(r.label)}</text>`;
     keys.forEach((k, i) => { const v = r.vals[k]; if (v == null) return; const yy = y + i * (bh + 2);
       g += `<rect x="${LW}" y="${yy}" width="${Math.max(X(v) - LW, 2)}" height="${bh}" rx="3" fill="${C(i)}" ${tip(`${r.label} · ${k}: ${f(v)}${o.unit || ""}`)}/><text x="${X(v) + 4}" y="${yy + 8}">${f(v)}</text>`; }); });
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}">${g}</svg>` + legend(keys.map((k, i) => [k, C(i)]));
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${g}</svg>` + legend(keys.map((k, i) => [k, C(i)]));
 }
 // gantt / swimlanes: rows [{label, segs [{t0, t1, c, tip, mark}], dots [{t, c, tip}]}], x range t0..t1
 function gantt(rows, t0, t1, o = {}) {
@@ -176,7 +176,7 @@ function gantt(rows, t0, t1, o = {}) {
       if (s.mark && w > 8) g += `<text x="${x + w / 2}" y="${y + rh / 2 + 4}" text-anchor="middle" style="fill:var(--surf);font-weight:700">✕</text>`; }
     for (const d of r.dots || []) if (d.t >= t0) g += `<circle cx="${X(d.t)}" cy="${y + rh / 2}" r="5" fill="${d.c}" stroke="var(--surf)" stroke-width="2" ${tip(d.tip || "")}/>`; });
   if (o.now) g += `<line x1="${X(o.now)}" x2="${X(o.now)}" y1="0" y2="${rows.length * rh}" stroke="var(--fg)" stroke-width="1.5"/><text x="${X(o.now) + 3}" y="9" style="fill:var(--fg)">now</text>`;
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}">${g}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${g}</svg>`;
 }
 // heat rows: rows [{label, cells [{v, tip}]}], v 0..1 -> the sequential blue ramp (null: no data)
 function heat(rows, o = {}) {
@@ -189,7 +189,7 @@ function heat(rows, o = {}) {
     r.cells.forEach((c, i) => { const f = c.v == null ? "var(--bg2)" : c.v <= 0 ? "var(--grid)" : `var(${ramp[Math.min(6, Math.floor(c.v * 6.999))]})`;
       g += `<rect x="${LW + i * cw}" y="${y + 1}" width="${Math.max(cw - 1, 1)}" height="${rh - 2}" rx="1.5" fill="${f}" ${tip(c.tip || "")}/>`; }); });
   if (o.foot) o.foot.forEach(([i, t]) => g += `<text x="${LW + i * cw}" y="${H - 3}">${esc(t)}</text>`);
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}">${g}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${g}</svg>`;
 }
 function ring(frac, c, label, sub) {
   const r = 22, L = 2 * Math.PI * r, f = Math.max(0, Math.min(1, frac || 0));
@@ -225,22 +225,24 @@ const raw = (id, body) => sub(id + "-raw", "details (raw table)", body);
 document.addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.k; if (k) { subs[k] = e.target.open; SV("subs", subs); } }, true);
 
 // ======================================================================= the sections
-function milestoneDates(m, now) {   // "Dec 12-14", "Dec 27-Jan 3" -> [t0, t1]
+function milestoneDates(m, now) {   // "2026-12-12..14", "2026-12-27..2027-01-03", "Dec 12-14", "Dec 27-Jan 3" -> [t0, t1]
+  const i = /(\d{4})-(\d\d)-(\d\d)(?:\.\.(?:(\d{4})-)?(?:(\d\d)-)?(\d\d))?/.exec(m.date || "");
+  if (i) { const a = new Date(+i[1], +i[2] - 1, +i[3]).getTime() / 1000, b = new Date(+(i[4] || i[1]), +(i[5] || i[2]) - 1, +(i[6] || i[3])).getTime() / 1000 + 86400; return [a, b]; }
   const r = /([A-Z][a-z]{2}) (\d+)(?:-(?:([A-Z][a-z]{2}) )?(\d+))?/.exec(m.date || ""); if (!r) return null;
   const y = new Date(now * 1000).getFullYear(), mo = s => "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(s) / 3;
   const d = (M, D) => { let t = new Date(y, mo(M), +D).getTime() / 1000; if (t < now - 200 * 86400) t = new Date(y + 1, mo(M), +D).getTime() / 1000; return t; };
   const a = d(r[1], r[2]), b = d(r[3] || r[1], r[4] || r[2]) + 86400; return [a, b < a ? b + 365 * 86400 : b];
 }
-const msStatus = m => /done|met/.test(m.status || "") ? ["done", STATUS.good] : /late|miss|block|past/.test(m.status || "") ? [m.status, STATUS.serious] : m.status === "now" ? ["now", STATUS.run] : [m.status || "planned", "var(--axis)"];
+const msStatus = m => /done|met/.test(m.status || "") ? ["done", STATUS.good] : /late|miss|block|past/.test(m.status || "") ? [m.status, STATUS.serious] : /now|progress|running/.test(m.status || "") ? [m.status, STATUS.run] : [m.status || "planned", "var(--axis)"];
 const SECS = [
  ["prize", "Prize", s => { const P = s.prize || {}, now = s.now;
-     const ms = (P.milestones || []).find(m => m.status === "now") || (P.milestones || []).find(m => !/done|met|past/.test(m.status || ""));
+     const ms = (P.milestones || []).find(m => /now|progress/.test(m.status || "")) || (P.milestones || []).find(m => !/done|met|past/.test(m.status || ""));
      const c = (P.countdowns || [])[0], B = P.best;
      return [ms ? ms.id + " " + ms.name : "", c ? ((c.t - now) / 86400).toFixed(0) + "d to " + new Date(c.t * 1000).toDateString().slice(4, 10) : "",
              B ? "best " + B.expr.replace(/mean\(|\)|\.auc/g, "") + " " + (+B.value).toFixed(3) : "no harness yet"].filter(x => x).join(" · "); },
    s => { const P = s.prize || {}, now = s.now, ms = (P.milestones || []).map(m => ({m, d: milestoneDates(m, now)})).filter(x => x.d);
      const end = Math.max(...(P.countdowns || []).map(c => c.t).filter(t => t < now + 60 * 86400), ...ms.map(x => x.d[1]), now + 86400);
-     const g = gantt(ms.map(({m, d}) => { const [st, c] = msStatus(m); return {label: m.id + " " + (m.name || "").slice(0, 14), segs: [{t0: d[0], t1: d[1], c, tip: `${m.id} ${m.name}\n${m.date}: ${st}`}]}; }),
+     const g = gantt(ms.map(({m, d}) => { const [st, c] = msStatus(m); return {label: m.id + " " + (m.name || "").slice(0, 14), segs: [{t0: d[0], t1: d[1], c, tip: `${m.id} ${m.name}\n${m.date}: ${st}${m.note ? "\n" + m.note : ""}`}]}; }),
        Math.min(now - 2 * 86400, ...ms.map(x => x.d[0])), end + 86400, {now, days: true, lw: 150, w: 900});
      const H = P.harness || [], items = [...new Set(H.flatMap(h => Object.keys(h.scores || {})))].filter(k => H.some(h => typeof (h.scores[k] || {}).auc === "number")).slice(0, 6);
      const hx = H.map((h, i) => [h.step ?? i, h]);
@@ -290,9 +292,9 @@ const SECS = [
      return `<div class="mut" style="font-size:12px">window: ${[6, 12, 24].map(h => `<span class="chip ${h === hrs ? "on" : ""}" data-pref="jobhrs" data-v="${h}">${h} h</span>`).join("")}</div>` +
        gantt(rows, t0, now, {now}) + legend(kinds.map(k => [k, kindc(k)]).concat([["failed: ✕, red outline", "var(--crit)"]])) +
        `<div class="grid"><div><h3>Queue depth, 24 h</h3>${lines([{name: "queued", pts: q["jobs.queued"] || [], c: C(3)}, {name: "running", pts: q["jobs.running"] || [], c: C(0)}], {xtime: true, h: 120, ymin0: true, yfmt: v => v.toFixed(0)})}</div>` +
-       `<div><h3>Waiting now</h3>${hbars(s.jobs.filter(j => j.state === "queued").slice(0, 10).map(j => ({label: `${j.id} ${j.kind} ${j.owner}`, v: (now - j.created) / 60, c: kindc(j.kind), tip: `job ${j.id} waiting ${dur(now - j.created)}\n${j.cmd}`})), {unit: " min", fmt: v => v.toFixed(0)})}</div></div>` +
+       `<div><h3>Waiting now</h3>${hbars(s.jobs.filter(j => j.state === "queued").slice(0, 10).map(j => ({label: `${j.id} ${j.kind} ${j.owner}`, v: (now - (j.submitted || j.created)) / 60, c: kindc(j.kind), tip: `job ${j.id} waiting ${dur(now - (j.submitted || j.created))}\n${j.cmd}`})), {unit: " min", fmt: v => v.toFixed(0)})}</div></div>` +
        raw("jobs", table(["id", "state", "owner", "kind", "host", "time", "$", "rc", "command"], s.jobs.slice(0, 80).map(j => [j.id, esc(j.state), esc(j.owner), esc(j.kind), esc(j.host || "-"),
-         j.started ? dur((j.ended || now) - j.started) : "wait " + dur(now - j.created), (j.cost || 0).toFixed(3), j.rc ?? "", `<span class=mono>${esc(j.cmd)}</span>`]))); },
+         j.started ? dur((j.ended || now) - j.started) : "wait " + dur(now - (j.submitted || j.created)), (j.cost || 0).toFixed(3), j.rc ?? "", `<span class=mono>${esc(j.cmd)}</span>`]))); },
    /^job |queued \d+ min/],
  ["gates", "Gates", s => { const G = s.gates || {}, o = (G.other || []).slice(-1)[0], ag = (G.ours || []).filter(x => x.agree != null);
      const today = (G.other || []).filter(r => r.verdict === "PASS" && new Date(r.t * 1000).toDateString() === new Date(s.now * 1000).toDateString()).length;
@@ -343,7 +345,7 @@ const SECS = [
      let nets = "";
      if (np && np.series) { const ks = Object.keys(np.series).sort();
        nets = `<div class="grid3">${ks.map(k => { const p = np.series[k], a = p[p.length - 1][1], b = p.length > 1 ? p[p.length - 2][1] : null, d = b ? (a / b - 1) * 100 : null;
-         return `<div style="display:flex;gap:6px;align-items:center;font-size:12px"><span style="width:110px;overflow:hidden;text-overflow:ellipsis">${esc(k)}</span>${spark(p, C(0), {tip: `${k} train step_ms over ${p.length} gate batches: ${p.map(x => num(x[1])).join(" → ")}`})}<span>${num(a)} ms</span>${d != null && Math.abs(d) >= 5 ? `<span class="${d > 0 ? "bad" : "ok"}">${d > 0 ? "▲" : "▼"}${Math.abs(d).toFixed(0)}%</span>` : ""}</div>`; }).join("")}</div><div class=mut style="font-size:12px">${esc(np.note || "")}</div>`; }
+         return `<div style="display:flex;gap:6px;align-items:center;font-size:12px"><span style="width:110px;overflow:hidden;text-overflow:ellipsis">${esc(k)}</span>${spark(p, C(0), {tip: `${k} train step_ms over ${p.length} gate batches: ${p.map(x => num(x[1])).join(" → ")}`})}<span style="white-space:nowrap">${num(a)} ms</span>${d != null && Math.abs(d) >= 5 ? `<span class="${d > 0 ? "bad" : "ok"}">${d > 0 ? "▲" : "▼"}${Math.abs(d).toFixed(0)}%</span>` : ""}</div>`; }).join("")}</div><div class=mut style="font-size:12px">${esc(np.note || "")}</div>`; }
      const fd = (k, t, hint) => `<div><h3>${t}</h3>${J[k] && J[k].type !== "kv" ? panel(J[k]) : `<div class=mut style="font-size:12px">no feed yet: ${hint}</div>`}</div>`;
      return `<div class="grid"><div><h3>Tracked runs: samples/s</h3>${tp}</div>` +
        fd("mega_perf", "mega SSL: step time per GPU type, DP scaling", `feeds/mega_perf.json {"type":"series","x":"GPUs","series":{"measured":[[1,sps],[2,..]],"ideal":[[1,sps],[2,2*sps]]}}`) +
@@ -380,9 +382,9 @@ const SECS = [
      const days = Array.from({length: n}, (_, i) => { const d = new Date(today); d.setDate(d.getDate() - (n - 1 - i)); return d; });
      const key = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
      const mx = Math.max(1, ...Object.values(D).flatMap(x => Object.values(x)));
-     const rows = Object.keys(L).map(r => ({label: r, cells: days.map(d => { const v = (D[r] || {})[key(d)] || 0; return {v: v / mx, tip: `${r} · ${d.toDateString()}: ${v} commit${v === 1 ? "" : "s"}`}; })}));
+     const rows = Object.keys(L).map(r => ({label: r, cells: days.map(d => { const v = (D[r] || {})[key(d)] || 0; return {v: Math.sqrt(v / mx), tip: `${r} · ${d.toDateString()}: ${v} commit${v === 1 ? "" : "s"}`}; })}));
      const foot = []; for (let i = 0; i < n; i += 7) foot.push([i, (days[i].getMonth() + 1) + "/" + days[i].getDate()]);
-     return `<h3>Commits to main per day, last ${n} days</h3>${heat(rows, {foot, rh: 16})}<div class=mut style="font-size:12px">darker = more (most in a day: ${mx})</div>` +
+     return `<h3>Commits to main per day, last ${n} days</h3>${heat(rows, {foot, rh: 16})}<div class=mut style="font-size:12px">darker = more (square-root scale; most in a day: ${mx})</div>` +
        Object.entries(L).map(([r, cs]) => sub("land-" + r, `${esc(r)} <span class="mut">${cs[0] ? ago(cs[0].t, s.now) + " ago: " + esc(cs[0].subject.slice(0, 70)) : "(none)"}</span>`,
          table(["sha", "when", "who", "subject", "lock"], cs.map(c => [`<span class=mono>${esc(c.sha.slice(0, 8))}</span>`, ago(c.t, s.now), esc(c.author), esc(c.subject), `<span class=mono>${esc(c.lock || "")}</span>`])))).join(""); },
    /^$/],
@@ -391,7 +393,7 @@ const SECS = [
    s => { const now = s.now, r = agentrows(s), NH = s.notes_hist || [], t0 = now - 86400;
      if (!r.length) return `<div class=mut>no notes yet; agents post via <code>coord note AGENT TEXT</code></div>`;
      const rows = r.map((a, i) => { const ns = NH.filter(n => n.agent === a.agent); if (!ns.length && a.t) ns.push(a);
-       const segs = []; let prev = t0;   // (quiet stretches over SILENT min, drawn as grey bars)
+       const segs = []; let prev = ns.length ? ns[0].t : now;   // (quiet stretches over SILENT min, drawn as grey bars)
        for (const n of ns.concat([{t: now}])) { if (n.t - prev > SILENT * 60) segs.push({t0: prev, t1: n.t, c: "var(--grid)", tip: `${a.agent} silent ${dur(n.t - prev)}`}); prev = Math.max(prev, n.t); }
        return {label: a.agent + (a.silent ? " ·silent" : ""), segs, dots: ns.map(n => ({t: n.t, c: C(0), tip: `${a.agent} · ${when(n.t)}\n${n.text || ""}`}))}; });
      return gantt(rows, t0, now, {now}) + legend([["note", C(0)], [`silent > ${SILENT} min`, "var(--grid)"]]) +

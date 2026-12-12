@@ -98,6 +98,7 @@ def submit(a):
                       (spec["dedupe"], time.time() - 86400)).fetchone()
         if r:
             c.execute("COMMIT"); print(r["id"]); return waitjobs([r["id"]], logs=True) if wait else 0
+    spec["submitted"] = time.time()   # (created moves when a job is requeued to the head; this does not)
     jid = c.execute("INSERT INTO jobs(owner,kind,spec,state,created,dedupe) VALUES(?,?,?,?,?,?)",
                     (spec["owner"], spec["kind"], json.dumps(spec), "queued", time.time(), spec.get("dedupe"))).lastrowid
     ev(c, "submitted", jid); c.execute("COMMIT")

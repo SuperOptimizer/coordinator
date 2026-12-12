@@ -74,7 +74,7 @@ def state(cfg):
         s = json.loads(r["spec"])
         jobs.append({"id": r["id"], "owner": r["owner"], "kind": r["kind"], "state": r["state"], "host": r["host"],
                      "created": r["created"], "started": r["started"], "ended": r["ended"], "rc": r["rc"], "cost": r["cost"],
-                     "maxtime": s.get("maxtime"), "cmd": " ".join(s.get("cmd", []))[:160], "repo": s.get("repo"),
+                     "maxtime": s.get("maxtime"), "submitted": s.get("submitted"), "cmd": " ".join(s.get("cmd", []))[:160], "repo": s.get("repo"),
                      "sha": (s.get("sha") or "")[:10], "env": redact(s.get("env", {}))})
     hosts = []
     for h in c.execute("SELECT * FROM hosts ORDER BY name"):
