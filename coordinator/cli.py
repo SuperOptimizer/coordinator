@@ -16,7 +16,7 @@
       -S SECRET    a configured secret put on the instance for the job (ssh stdin, mode 600, deleted after)
       -A           every further `--` group is one arm of an A/B: arms run in turn on one host
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
-  coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools
+  coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools | heal SLOT
   coord note AGENT TEXT               an agent's status line (the dashboard's agents panel)
   coord run new ID -p PROJECT -k KIND [--parent R] [--job J] [--sha REPO=SHA] [--lock H] [--data NAME=SHA256] [--tag T]
             [--config FILE] | ls [-p P] [-k K] [--tag T] | show ID | diff A B | tag ID T... | note ID TEXT
@@ -166,7 +166,8 @@ def pools(a):
     c = db(); now = time.time()
     for h in c.execute("SELECT * FROM hosts ORDER BY name"):
         print(f'{h["name"]:<10} {h["state"]:<9} {h["type"] or "-":<16} ${h["rate"]:.3f}/h job={h["job"] or "-":<5} '
-              f'idle {(now - (h["used"] or now)) / 60:.0f}m fails {h["fails"]} preempts {h["preempts"]}')
+              f'idle {(now - (h["used"] or now)) / 60:.0f}m fails {h["fails"]} preempts {h["preempts"]}' +
+              (f'  UNHEALTHY: {json.loads(h["info"] or "{}").get("health", "")}' if h["state"] in ("unhealthy",) else ""))
     q = c.execute("SELECT kind, count(*) n FROM jobs WHERE state='queued' GROUP BY kind").fetchall()
     print("queued: " + (", ".join(f'{r["kind"]} {r["n"]}' for r in q) or "none"))
     if CFG["vast"]["enabled"]:
@@ -176,6 +177,12 @@ def pools(a):
               " ".join(f'{k} ${v:.3f}' for k, v in m["by_purpose"].items()) +
               (f'; budget {m["budget"]["phase"]} ${m["budget"]["spent"]:.2f} of ${m["budget"]["dollars"]:.0f}' if m["budget"]["dollars"] else ""))
     return 0
+
+def heal(a):   # a local slot an operator has seen to (the GPU reset): handed out again
+    c = db(); c.execute("BEGIN IMMEDIATE")
+    n = c.execute("UPDATE hosts SET state='idle' WHERE name=? AND state='unhealthy'", (a[0],)).rowcount
+    if n: ev(c, "healed by " + me(), host=a[0])
+    c.execute("COMMIT"); print(f"{a[0]}: " + ("idle again" if n else "not unhealthy")); return 0 if n else 1
 
 def note(a):
     db().execute("INSERT OR REPLACE INTO notes VALUES(?,?,?)", (a[0], time.time(), " ".join(a[1:])[:500])); return 0
@@ -192,7 +199,7 @@ def main(a):
     if a[0] == "web":
         from coordinator import web; return web.serve(CFG)
     f = {"submit": submit, "ls": ls, "status": status, "wait": lambda x: waitjobs([int(i) for i in x]), "logs": logs,
-         "fetch": fetch, "cancel": cancel, "pools": pools, "note": note, "daemon": lambda x: daemon(CFG)}.get(a[0])
+         "fetch": fetch, "cancel": cancel, "pools": pools, "heal": heal, "note": note, "daemon": lambda x: daemon(CFG)}.get(a[0])
     if not f: print(__doc__); return 2
     return f(a[1:])
 

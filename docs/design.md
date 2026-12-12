@@ -65,6 +65,15 @@ Built from the options (`coord submit -h`) or given as JSON with `--json`:
   failures is destroyed. A machine that doesn't come up within `deploy_wait` is left out for a day.
 - **Strays:** an instance with our label that the database doesn't know is destroyed after 15 minutes.
 
+## Host health
+A GPU is not handed out when its NVIDIA stack is in trouble: after a run of Xid errors a card can stop completing work, and the
+next CUDA start then spins in UVM holding the lock every other CUDA process waits on. `coordinator/preflight.sh` refuses a GPU
+when the kernel log has an NVRM Xid line for it or any hung-task report in the last 30 minutes, a D-state process has an NVIDIA
+device open, or nvidia-smi does not answer. It runs every 60 s for each local GPU slot (results and per-GPU Xid counts in
+STATE/health.json) and in every runner before the job, on the host the job got. Refused: the job goes back to the queue; a
+local slot goes `unhealthy` until `coord heal SLOT` (after a GPU reset) or a reboot; an instance is destroyed and its machine
+blacklisted. The dashboard alerts on both.
+
 ## Verification
 - **Record:** every finished job writes `record.json` (also stored in the database):
   - repo, sha, vars, and env (secret-looking names redacted);

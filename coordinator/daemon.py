@@ -24,7 +24,7 @@ def write_runner(cfg, j, h):
         p = cfg["local"][h["name"]]
         L += [f"cd {q(s.get('cwd') or out)} || exit 1", vars_ + envs]
         if p.get("lock"): L += [f"exec 9> {q(p['lock'])}", "flock -x 9"]
-        if "gpu" in p: L += [f"export CUDA_VISIBLE_DEVICES={int(p['gpu'])}"]
+        if "gpu" in p: L += [f"export CUDA_VISIBLE_DEVICES={int(p['gpu'])}"] + preflight(jd, "sh -c", p["gpu"])
         L += ["rc=0"]
         for k, a in enumerate(arms):
             if len(arms) > 1: L += [f"echo '=== arm {k}: {' '.join(a)[:200]}'"]
@@ -36,7 +36,7 @@ def write_runner(cfg, j, h):
         if h["kind"] == "local":
             p = cfg["local"][h["name"]]
             if p.get("lock"): L += [f"exec 9> {q(p['lock'])}", "flock -x 9"]
-            if "gpu" in p: L += [f"export CUDA_VISIBLE_DEVICES={int(p['gpu'])}"]
+            if "gpu" in p: L += [f"export CUDA_VISIBLE_DEVICES={int(p['gpu'])}"] + preflight(jd, "sh -c", p["gpu"])
             W = os.path.join(cfg["state_dir"], "w", f"{s.get('repo')}-{s['sha'][:12]}")
             R = "sh -c"; s = dict(s, secrets=[])   # (a local job reads the site's files itself)
             # (the repo's local_setup / local_pre / local_post / local_env here: the instance ones assume an image's paths)
@@ -52,7 +52,7 @@ def write_runner(cfg, j, h):
         L += [f"cd {q(out)} || exit 1", "rc=0",
               # (the secrets leave the instance however the runner ends)
               f"trap '{R} \"rm -f {dests}\" < /dev/null; exit $rc' EXIT INT TERM" if dests else "",
-              f"echo \"coord: job {j['id']} on {h['name']}\""]
+              f"echo \"coord: job {j['id']} on {h['name']}\""] + (preflight(jd, R) if h["kind"] == "vast" else [])
         for n in s.get("secrets", []):   # (over ssh's stdin into a 600 file: never a command line, env or API body)
             sc = cfg["secrets"][n]; f = os.path.expanduser(sc["file"])
             if sc.get("format") == "bearer-header":
@@ -85,6 +85,24 @@ def write_runner(cfg, j, h):
     p = subprocess.Popen(["sh", os.path.join(jd, "run.sh")], start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return p.pid
+
+PREFLIGHT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "preflight.sh")
+UNHEALTHY = 197   # (a runner's exit code: the host's preflight refused it; the job goes back to the queue)
+
+def preflight(jd, R, gpu=""):
+    """the runner's lines that run preflight.sh on the host (R: how to run a command there) before the job: refused, the
+    runner exits UNHEALTHY, the reason in jobs/ID/preflight"""
+    run = f"{R} {q(f'sh -s {gpu}')} < {q(PREFLIGHT)}" if R != "sh -c" else f"sh {q(PREFLIGHT)} {gpu}"
+    return [f"{run} > {q(jd)}/preflight 2>&1; if [ $? = 3 ]; then cat {q(jd)}/preflight; "
+            f"echo \"{UNHEALTHY} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; exit 0; fi"]
+
+def unhealthy(cfg, c, h, why):
+    """a host whose preflight refused: a local slot is handed nothing until `coord heal` (or a reboot); an instance is
+    destroyed and its machine blacklisted (scale)"""
+    info = json.loads(h["info"] or "{}"); info["health"] = why[:300]; info["health_t"] = time.time()
+    c.execute("UPDATE hosts SET state=?, job=NULL, info=? WHERE name=?",
+              ("unhealthy" if h["kind"] == "local" else "lost", json.dumps(info), h["name"]))
+    ev(c, f"UNHEALTHY: {why[:200]}", host=h["name"])
 
 def fits(cfg, s, h):
     if h["state"] != "idle": return False
@@ -133,6 +151,13 @@ def reap(cfg, c, vs):
             {n for n, v in vs.items() if v[0] in ("running", "loading")}
         if os.path.exists(ef) and not (lost and j["state"] == "running"):
             rc, t0, t1 = (int(x) for x in open(ef).read().split())
+            if rc == UNHEALTHY and h and j["state"] == "running":
+                try: why = [l for l in open(os.path.join(jobdir(cfg, j["id"]), "preflight")).read().splitlines() if "refused" in l][-1]
+                except Exception: why = "preflight refused"
+                unhealthy(cfg, c, h, why.replace("preflight: refused: ", ""))
+                os.remove(ef)
+                c.execute("UPDATE jobs SET state='queued', host=NULL, created=created-86400 WHERE id=?", (j["id"],))
+                ev(c, "host unhealthy: requeued", j["id"], j["host"]); continue
             finish(cfg, c, j, rc, t0, t1, "cancelled" if j["state"] == "cancelling" else None)
         elif lost or not alive(j["pid"], j["pstart"]):
             # (the host preempted or gone, or the runner killed: the job goes back to the head of the queue, twice at most)
@@ -211,6 +236,9 @@ def scale(cfg, c, want, vs):
             c.execute("UPDATE hosts SET preempts=preempts+1 WHERE name=?", (h["name"],))
             ev(c, f"destroyed: {vs.get(n, ('gone',))[0]} while idle", host=h["name"])
         elif h["state"] in ("idle", "lost") and (now - (h["used"] or 0) > V["idle_destroy"] or h["fails"] >= 3 or h["state"] == "lost"):
+            hi = json.loads(h["info"] or "{}")
+            if hi.get("health") and hi.get("machine"):   # (its preflight refused: that machine is not rented again)
+                Vast(cfg).ban(hi["machine"]); ev(c, f"blacklisted machine {hi['machine']}: unhealthy", host=h["name"])
             Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             ev(c, "destroyed: " + ("lost" if h["state"] == "lost" else "failing" if h["fails"] >= 3 else "idle"), host=h["name"])
     # (a kind over its max_instances - the max lowered, or hosts adopted: its extra instances drain - no new jobs,
@@ -273,12 +301,48 @@ def scale(cfg, c, want, vs):
         renting += 1; vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
     open(os.path.join(cfg["state_dir"], "scale.txt"), "w").write(time.strftime("%H:%M:%S ") + "\n".join(why[:40]) + "\n")
 
+HEALTH = {}   # local slot -> its running preflight (Popen, output file); every 60 s
+
+def health(cfg, c):
+    """the local GPU slots' preflight, every 60 s, in the background: one refused goes unhealthy (an idle one at once, a busy
+    one when its job ends); STATE/health.json keeps the last result of each, and the Xid counts per GPU, for the dashboard"""
+    d = os.path.join(cfg["state_dir"], "health"); os.makedirs(d, exist_ok=True)
+    hj = os.path.join(cfg["state_dir"], "health.json")
+    try: H = json.load(open(hj))
+    except Exception: H = {}
+    for n, p in cfg["local"].items():
+        if "gpu" not in p: continue
+        r = HEALTH.get(n)
+        if r and r[0].poll() is not None:
+            out = open(r[1]).read(); HEALTH.pop(n)
+            ref = [l[len("preflight: refused: "):] for l in out.splitlines() if l.startswith("preflight: refused: ")]
+            xid = {l.split()[2]: int(l.split()[3]) for l in out.splitlines() if l.startswith("xid GPU ") and len(l.split()) == 4}
+            H[n] = {"t": time.time(), "gpu": p["gpu"], "ok": not ref, "why": ref[0] if ref else "", "xid": xid}
+            h = c.execute("SELECT * FROM hosts WHERE name=?", (n,)).fetchone()
+            if ref and h and h["state"] == "idle": unhealthy(cfg, c, h, ref[0])
+        elif r and time.time() - r[2] > 120:
+            try: os.killpg(r[0].pid, 9)
+            except ProcessLookupError: pass
+            HEALTH.pop(n); H[n] = {"t": time.time(), "gpu": p["gpu"], "ok": False, "why": "preflight hung over 120 s", "xid": {}}
+            h = c.execute("SELECT * FROM hosts WHERE name=?", (n,)).fetchone()
+            if h and h["state"] == "idle": unhealthy(cfg, c, h, "preflight hung over 120 s")
+        elif not r and time.time() - H.get(n, {}).get("t", 0) > 60:
+            f = os.path.join(d, n)
+            HEALTH[n] = (subprocess.Popen(["sh", PREFLIGHT, str(p["gpu"])], stdout=open(f, "w"), stderr=subprocess.STDOUT,
+                                          stdin=subprocess.DEVNULL, start_new_session=True), f, time.time())
+    json.dump(H, open(hj + ".t", "w")); os.replace(hj + ".t", hj)
+
 def daemon(cfg):
     c = db(cfg["state_dir"])
     for n in cfg["local"]:
         p = cfg["local"][n]
         c.execute("INSERT OR IGNORE INTO hosts(name,kind,type,state,created,used) VALUES(?,?,?,?,?,?)",
                   (n, "local", p.get("type") or ("gpu" if "gpu" in p else "cpu"), "idle", time.time(), time.time()))
+    boot = open("/proc/sys/kernel/random/boot_id").read().strip()
+    for h in c.execute("SELECT * FROM hosts WHERE kind='local' AND state='unhealthy'").fetchall():   # (a reboot heals)
+        if json.loads(h["info"] or "{}").get("boot") != boot:
+            c.execute("UPDATE hosts SET state='idle' WHERE name=?", (h["name"],)); ev(c, "healthy again: the host rebooted", host=h["name"])
+    c.execute("UPDATE hosts SET info=json_set(coalesce(info,'{}'), '$.boot', ?) WHERE kind='local'", (boot,))
     c.execute(f"DELETE FROM hosts WHERE kind='local' AND name NOT IN ({','.join('?' * len(cfg['local'])) or 'NULL'})", tuple(cfg["local"]))
     from coordinator import gate as _g; _g.schema(c)
     from coordinator import runs as _r; _r.schema(c); lastfeed = 0
@@ -299,6 +363,7 @@ def daemon(cfg):
             c.execute("BEGIN IMMEDIATE")
             reap(cfg, c, vs)
             from coordinator import gate; gate.tick(cfg, c)
+            health(cfg, c)
             want = place(cfg, c); scale(cfg, c, want, vs)
             c.execute("COMMIT")
             if cfg.get("runs", {}).get("feeds") and time.time() - lastfeed > 10:   # (the run feeds, a transaction of their own)
