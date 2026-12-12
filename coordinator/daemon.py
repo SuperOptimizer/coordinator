@@ -187,6 +187,11 @@ def scale(cfg, c, want, vs):
                 ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h", host=h["name"])
             else:
                 c.execute("DELETE FROM hosts WHERE name=?", (h["name"],)); ev(c, "rental failed", host=h["name"])
+        elif h["state"] == "idle" and vs is not None and vs.get(n, ("gone",))[0] not in ("running", "loading"):
+            # (an idle instance outbid, exited or gone: destroyed at once - a stopped one still bills its disk)
+            Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
+            c.execute("UPDATE hosts SET preempts=preempts+1 WHERE name=?", (h["name"],))
+            ev(c, f"destroyed: {vs.get(n, ('gone',))[0]} while idle", host=h["name"])
         elif h["state"] in ("idle", "lost") and (now - (h["used"] or 0) > V["idle_destroy"] or h["fails"] >= 3 or h["state"] == "lost"):
             Vast(cfg).destroy(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             ev(c, "destroyed: " + ("lost" if h["state"] == "lost" else "failing" if h["fails"] >= 3 else "idle"), host=h["name"])
