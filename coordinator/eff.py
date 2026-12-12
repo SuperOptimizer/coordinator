@@ -285,7 +285,7 @@ def cli(cfg, c, a):
     for n, x in sorted(r["inst"].items(), key=lambda kv: -kv[1]["cost"]):
         e = f"{100 * x['busy'] / x['billed']:.0f}%" if x["billed"] else "-"
         print(f"{n[:28]:28} {x['rate']:6.3f} {h(x['billed']):6.2f}h {e:>5} {x['cost']:7.3f} {x['waste']:7.3f}  " +
-              " ".join(f"{h(x['ph'][p]):6.2f}h" for p in PH) + ("  (intgate's record)" if x["synth"] else ""))
+              " ".join(f"{h(x['ph'][p]):6.2f}h" for p in PH) + ("  (not sampled: from records)" if x["synth"] else ""))
     print(f"\nworst jobs by $ not on a busy GPU:\n{'job':48} {'instance':24} {'time':>7} {'busy':>5} {'$':>7} {'waste':>7} {'$/busy h':>9}")
     for x in r["jobs"][:20]:
         print(f"{x['job'][:48]:48} {x['inst'][:24]:24} {h(x['s']):6.2f}h " + (f"{100 * x['frac']:4.0f}%" if x["frac"] is not None else "    ?") +
