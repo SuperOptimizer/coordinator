@@ -70,9 +70,18 @@ class Vast:
 
     # ---- instances
     def instances(self, all_labels=False):
-        p = self.c["label_prefix"]
-        return [i for i in self.call("GET", "instances/?owner=me").get("instances", [])
-                if all_labels or (i.get("label") or "").startswith(p)]
+        """ours on vast. A new instance is listed with no label for its first seconds (cq-q5, 22 s old, 2026-12-11): named
+        from our create.json by its id - unnamed, it read as gone, and a fresh cq-q1 was destroyed 3 s after it came up"""
+        p = self.c["label_prefix"]; ids = {}
+        try:
+            for n in os.listdir(self.dir):
+                try: ids[json.load(open(os.path.join(self.dir, n, "create.json"))).get("id")] = p + n
+                except Exception: pass
+        except FileNotFoundError: pass
+        out = self.call("GET", "instances/?owner=me").get("instances", [])
+        for i in out:
+            if not i.get("label") and i.get("id") in ids: i["label"] = ids[i["id"]]
+        return [i for i in out if all_labels or (i.get("label") or "").startswith(p)]
 
     def find(self, name):
         return next((i for i in self.instances() if i.get("label") == self.c["label_prefix"] + name), None)
