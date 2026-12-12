@@ -112,6 +112,7 @@ flush() {
     # (a blob line from before staging, "PATH OID SIZE" - its upload may never have finished: HF refuses a commit naming a
     # missing LFS object, all of it - staged again, "PATH @b SHA": the LFS batch sends only what HF lacks)
     awk '$2 != "@k" && $2 != "@b" && $1 ~ /^b\// { h = $1; sub(/^.*\//, "", h); sub(/\.zst$/, "", h); $0 = $1 " @b " h }
+         $2 != "@k" && $2 != "@b" && $1 ~ /^k\// { h = $1; sub(/^.*\//, "", h); $0 = $1 " @k " h }   # (an old LFS record: inline)
          { l[$1] = $0; if (!($1 in o)) { o[$1] = ++n; k[n] = $1 } } END { for (i = 1; i <= n; i++) print l[k[i]] }' "$T.c" > "$T.u"
     # (one commit a flush: a commit holds many files - its blobs went up 100 an LFS batch; COORD_CACHE_CHUNK only bounds a
     # commit's size (5000 paths))
