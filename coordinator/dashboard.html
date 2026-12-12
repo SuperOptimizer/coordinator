@@ -237,7 +237,7 @@ function panel(v) {
 // ======================================================================= persisted state
 const LS = k => { try { return JSON.parse(localStorage.getItem("coord." + k)); } catch (e) { return null; } };
 const SV = (k, v) => { try { localStorage.setItem("coord." + k, JSON.stringify(v)); } catch (e) {} };
-const open = location.hash === "#all" ? Object.fromEntries(["prize", "machines", "jobs", "gates", "experiments", "spend", "perf", "market", "data", "landings", "agents"].map(k => [k, true])) : LS("open") || {prize: true, machines: true, jobs: true}, subs = LS("subs") || {}, prefs = LS("prefs") || {};
+const open = location.hash === "#all" ? Object.fromEntries(["prize", "machines", "jobs", "gates", "experiments", "spend", "eff", "perf", "market", "data", "landings", "agents"].map(k => [k, true])) : LS("open") || {prize: true, machines: true, eff: true, jobs: true}, subs = LS("subs") || {}, prefs = LS("prefs") || {};
 function sub(key, title, body) { return `<details class="sub" data-k="${esc(key)}" ${subs[key] ? "open" : ""}><summary>${title}</summary>${body}</details>`; }
 const raw = (id, body) => sub(id + "-raw", "details (raw table)", body);
 document.addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.k; if (k) { subs[k] = e.target.open; SV("subs", subs); } }, true);
