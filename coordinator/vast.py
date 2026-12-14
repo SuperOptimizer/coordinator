@@ -124,7 +124,11 @@ class Vast:
         for i in self.instances():
             n = i["label"][len(self.c["label_prefix"]):]; d = os.path.join(self.dir, n); os.makedirs(d, exist_ok=True)
             s = self.sshline(i)
-            if s and i.get("actual_status") == "running": open(os.path.join(d, "ssh"), "w").write(s + "\n")
+            # (only for the instance this name was rented as - create.json's id: a destroyed q0 still listed running wrote its
+            # address over the new q0's, and jobs there met "connection refused" or ran on the old one, 2026-12-13)
+            try: mine = json.load(open(os.path.join(d, "create.json"))).get("id") == i.get("id")
+            except Exception: mine = False
+            if s and mine and i.get("actual_status") == "running": open(os.path.join(d, "ssh"), "w").write(s + "\n")
             out[n] = (self.state(i), i.get("dph_total") or 0, i)
         return out
 

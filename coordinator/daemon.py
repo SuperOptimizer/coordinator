@@ -63,7 +63,9 @@ def write_runner(cfg, j, h):
         unsec = "; ".join(f'rm -f {cfg["secrets"][n]["dest"]}.{jid}; [ "$(readlink {cfg["secrets"][n]["dest"]})" = {cfg["secrets"][n]["dest"]}.{jid} ] && rm -f {cfg["secrets"][n]["dest"]}'
                           for n in s.get("secrets", []))
         down = "; ".join(x for x in ((kill_jobs(jid) if h["kind"] == "vast" else ""), unsec) if x)
-        L += [f"cd {q(out)} || exit 1", "rc=0",
+        # (rc starts as 255 - not run, the host's fault: requeued - and is 0 only from the moment the job's own command runs: an
+        # early end (ssh refused, a step not reaching the host) recorded "done rc=0" with nothing run, job 169, 2026-12-13)
+        L += [f"cd {q(out)} || exit 1", "rc=255",
               # (however the runner ends - done, failed, cancelled (SIGTERM): the job's processes there killed, its secrets gone)
               # (a function, not a trap's quoted text - its quoting nested in the trap's broke the script; and the exit file the
               # first trap wrote: a second EXIT trap replaces the first)
@@ -101,12 +103,15 @@ def write_runner(cfg, j, h):
                 vh = vhash(s)
                 L += [f"{R} {q(f'cd {W} && {pre} [ \"$(cat .coord-ready 2>/dev/null)\" = {vh} ] || {{ rm -f .coord-ready; ( {setup} ) > {W}.setup.log 2>&1 && echo {vh} > .coord-ready; }} || {{ tail -20 {W}.setup.log; exit 1; }}')}"
                       " < /dev/null || { echo 'coord: setup failed'; rc=1; exit 1; }"]
-        else: L += [f"{R} 'mkdir -p {W}' < /dev/null"]
-        for n in s.get("files", {}): L += [f"{R} 'cat > {W}/{os.path.basename(n)}' < {q(os.path.basename(n))}"]
+        else: L += [f"{R} 'mkdir -p {W}' < /dev/null || {{ echo 'coord: the host did not answer'; rc=255; exit 1; }}"]
+        # (a step that did not reach the host fails the job as the host's (255: requeued), not run on: a job whose files never
+        # arrived ran nothing and was recorded done rc=0, 2026-12-13)
+        for n in s.get("files", {}): L += [f"{R} 'cat > {W}/{os.path.basename(n)}' < {q(os.path.basename(n))} || {{ echo 'coord: {os.path.basename(n)} did not reach the host'; rc=255; exit 1; }}"]
         hpre, hpost = repo.get("pre"), repo.get("post")
         if hpre: L += [f"{R} {q(f'cd {W} && {pre} {hpre}')} < /dev/null"]
         renv = "".join(f"export {k}={v}\n" for k, v in repo.get("env", {}).items() if k.replace("_", "").isalnum())
         cenv = f"export COORD_JOB={j['id']}; " + (vars_ + renv + envs).replace("\n", "; ")   # (the repo's env values are shell words: $VARS expand there)
+        L += ["rc=0"]   # (the job's command runs from here: its exit code is the job's)
         for k, a in enumerate(arms):
             if len(arms) > 1: L += [f"echo '=== arm {k}: {' '.join(a)[:200]}'"]
             cmd = " ".join(q(x) for x in a)
