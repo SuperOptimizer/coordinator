@@ -58,17 +58,25 @@ def write_runner(cfg, j, h):
             S = os.path.join(cfg["state_dir"], "vast", name, "ssh")
             W = f"/root/w/{s.get('repo') or 'job'}-{(s.get('sha') or str(j['id']))[:12]}"
             R = f"sh {q(S)}"
-        dests = " ".join(q(cfg["secrets"][n]["dest"]) for n in s.get("secrets", []))
+        # (a secret is a file of this job's, DEST.ID, and DEST a link to it: its cleanup removes only its own)
+        jid = j["id"]
+        unsec = "; ".join(f'rm -f {cfg["secrets"][n]["dest"]}.{jid}; [ "$(readlink {cfg["secrets"][n]["dest"]})" = {cfg["secrets"][n]["dest"]}.{jid} ] && rm -f {cfg["secrets"][n]["dest"]}'
+                          for n in s.get("secrets", []))
+        down = "; ".join(x for x in ((kill_jobs(jid) if h["kind"] == "vast" else ""), unsec) if x)
         L += [f"cd {q(out)} || exit 1", "rc=0",
-              # (the secrets leave the instance however the runner ends)
-              f"trap '{R} \"rm -f {dests}\" < /dev/null; exit $rc' EXIT INT TERM" if dests else "",
-              f"echo \"coord: job {j['id']} on {h['name']}\""] + (preflight(jd, R) if h["kind"] == "vast" else [])
+              # (however the runner ends - done, failed, cancelled (SIGTERM): the job's processes there killed, its secrets gone)
+              # (a function, not a trap's quoted text - its quoting nested in the trap's broke the script; and the exit file the
+              # first trap wrote: a second EXIT trap replaces the first)
+              (f"down() {{ {R} {q(down if R != 'sh -c' else unsec)} < /dev/null; [ -f {q(jd)}/exit ] || {{ echo \"${{rc:-1}} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; }}; }}\n"
+               "trap 'down; exit $rc' EXIT INT TERM") if (down if R != "sh -c" else unsec) else "",
+              f"echo \"coord: job {j['id']} on {h['name']}\""] + (preflight(jd, R) + fresh(jd, R) if h["kind"] == "vast" else [])
         for n in s.get("secrets", []):   # (over ssh's stdin into a 600 file: never a command line, env or API body)
             sc = cfg["secrets"][n]; f = os.path.expanduser(sc["file"])
+            put = f"umask 077; cat > {sc['dest']}.{jid} && ln -sfn {sc['dest']}.{jid} {sc['dest']}"
             if sc.get("format") == "bearer-header":
-                L += [f"{{ printf 'Authorization: Bearer '; cat {q(f)}; echo; }} | {R} \"umask 077; cat > {sc['dest']}\" || exit 1"]
-            else: L += [f"{R} \"umask 077; cat > {sc['dest']}\" < {q(f)} || exit 1"]
-        pre = vars_.replace("\n", "; ")
+                L += [f"{{ printf 'Authorization: Bearer '; cat {q(f)}; echo; }} | {R} \"{put}\" || exit 1"]
+            else: L += [f"{R} \"{put}\" < {q(f)} || exit 1"]
+        pre = f"export COORD_JOB={j['id']}; " + vars_.replace("\n", "; ")
         if s.get("repo"):
             L += [f"{R} \"mkdir -p {os.path.dirname(W)} && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
                   f"git fetch -q --depth 1 {repo['url']} {s['sha']} && git checkout -q FETCH_HEAD && cd / && mv {W}.t {W}; }}\""
@@ -85,7 +93,7 @@ def write_runner(cfg, j, h):
         hpre, hpost = repo.get("pre"), repo.get("post")
         if hpre: L += [f"{R} {q(f'cd {W} && {pre} {hpre}')} < /dev/null"]
         renv = "".join(f"export {k}={v}\n" for k, v in repo.get("env", {}).items() if k.replace("_", "").isalnum())
-        cenv = (vars_ + renv + envs).replace("\n", "; ")   # (the repo's env values are shell words: $VARS expand there)
+        cenv = f"export COORD_JOB={j['id']}; " + (vars_ + renv + envs).replace("\n", "; ")   # (the repo's env values are shell words: $VARS expand there)
         for k, a in enumerate(arms):
             if len(arms) > 1: L += [f"echo '=== arm {k}: {' '.join(a)[:200]}'"]
             cmd = " ".join(q(x) for x in a)
@@ -101,6 +109,21 @@ def write_runner(cfg, j, h):
 
 PREFLIGHT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "preflight.sh")
 UNHEALTHY = 197   # (a runner's exit code: the host's preflight refused it; the job goes back to the queue)
+
+# (every command a job runs on an instance carries COORD_JOB=ID in its environment: its processes are found by it - a
+# cancelled job's training kept running on q5 after the runner was killed, the next job found the GPU full and its secret
+# deleted by the first one's cleanup, 2026-12-13)
+def kill_jobs(only=None):   # (a remote shell line: kill the processes of job ONLY, or of every coordinator job)
+    m = f'grep -qx COORD_JOB={only}' if only else 'grep -q ^COORD_JOB='
+    return f'for p in /proc/[0-9]*; do {{ tr "\\0" "\\n" < $p/environ; }} 2>/dev/null | {m} && kill -9 ${{p#/proc/}} 2>/dev/null; done; true'
+
+def fresh(jd, R):
+    """the runner's lines, before a job on an instance: any earlier job's processes there killed, then the GPUs' memory
+    under 1 GB within 90 s - else the host is refused (UNHEALTHY: the job requeued) with the reason in jobs/ID/preflight"""
+    w = ('i=0; while :; do u=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1); '
+         '[ "${u:-0}" -lt 1024 ] && break; i=$((i+1)); [ $i -ge 45 ] && { echo "preflight: refused: the GPU still holds ${u} MiB after earlier jobs were killed"; exit 3; }; sleep 2; done')
+    return [f"{R} {q(kill_jobs() + '; ' + w)} < /dev/null >> {q(jd)}/preflight 2>&1; if [ $? = 3 ]; then tail -1 {q(jd)}/preflight; "
+            f"echo \"{UNHEALTHY} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; exit 0; fi"]
 
 def preflight(jd, R, gpu=""):
     """the runner's lines that run preflight.sh on the host (R: how to run a command there) before the job: refused, the
