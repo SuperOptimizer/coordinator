@@ -12,6 +12,11 @@ printf '#!/bin/sh\necho fake mcc\n' > "$T/mccs/mcc-abc1234/mcc"; chmod +x "$T/mc
 # (a second rev with linux-x64/ext, the image having its own: shipped without it, linked to the image's)
 mkdir -p "$T/mccs/mcc-def5678/linux-x64/ext" "$T/usr/linux-x64/ext"; cp "$T/mccs/mcc-abc1234/mcc" "$T/mccs/mcc-def5678/mcc"
 echo big > "$T/mccs/mcc-def5678/linux-x64/ext/lib.a"; echo image > "$T/usr/linux-x64/ext/lib.a"
+# (a released rev not installed here, fee1234: fetched from its release; and def5678's release with a bad checksum: shipped)
+mkdir -p "$T/relsrc/mcc-fee1234" "$T/rel/mcc-fee1234" "$T/rel/mcc-def5678"; printf '#!/bin/sh\necho released mcc\n' > "$T/relsrc/mcc-fee1234/mcc"
+chmod +x "$T/relsrc/mcc-fee1234/mcc"; tar -C "$T/relsrc" -cf - mcc-fee1234 | zstd -q -19 --long=27 > "$T/rel/mcc-fee1234/mcc-fee1234-linux-x64.tar.zst"
+(cd "$T/rel/mcc-fee1234" && sha256sum mcc-fee1234-linux-x64.tar.zst > mcc-fee1234-linux-x64.tar.zst.sha256)
+cp "$T/rel/mcc-fee1234/mcc-fee1234-linux-x64.tar.zst" "$T/rel/mcc-def5678/mcc-def5678-linux-x64.tar.zst"; echo 0000 > "$T/rel/mcc-def5678/mcc-def5678-linux-x64.tar.zst.sha256"
 printf '#!/bin/sh\nc=$(printf "%%s" "$*" | sed "s#/root/#%s/root/#g; s#/usr/VERSION#%s/none#g; s#/usr/linux-x64#%s/usr/linux-x64#g")\nexec env -u COORD_JOB sh -c "$c"\n' "$T" "$T" "$T" > "$T/st/vast/t/ssh"
 cat > "$T/c.toml" <<EOF
 state_dir = "$T/st"
@@ -20,6 +25,7 @@ enabled = true
 label_prefix = "cq-"
 [ship]
 mcc_dir = "$T/mccs/mcc-{rev}"
+release_url = "file://$T/rel/mcc-{rev}/mcc-{rev}-linux-x64.tar.zst"
 [repos.r]
 url = "$T/repo"
 ship_mcc = true
@@ -48,5 +54,7 @@ l3 = run(3, "def5678")
 assert "coord: mcc def5678 shipped" in l3 and "fake mcc" in l3, l3
 assert os.path.exists(f"{T}/st/ship/mcc-def5678.noext.tar.zst"), os.listdir(T + "/st/ship")
 assert open(f"{T}/root/mcc-def5678/linux-x64/ext/lib.a").read().strip() == "image"
+l4 = run(4, "fee1234")
+assert "coord: mcc fee1234 from its release" in l4 and "released mcc" in l4 and "BUILT-MCC" not in l4, l4
 print("PASS")
 EOF

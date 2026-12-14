@@ -92,7 +92,12 @@ def write_runner(cfg, j, h):
             # code desk->instance is allowed (the user, 2026-12-13); setup then finds /root/mcc.rev = MCC and builds nothing)
             mrev = (s.get("vars") or {}).get("MCC", "")
             md = os.path.expanduser(cfg.get("ship", {}).get("mcc_dir", "~/.local/mcc-{rev}").format(rev=mrev)) if mrev else ""
-            if h["kind"] == "vast" and repo.get("ship_mcc") and re.fullmatch(r"[0-9a-f]{7,40}", mrev) and os.path.isfile(os.path.join(md, "mcc")):
+            # ([ship] release_url, e.g. ".../releases/download/mcc-{rev}/mcc-{rev}-linux-x64.tar.zst": the instance fetches the
+            # rev's release build first - a CDN, not this machine's ~130 KB/s uplink - checked against URL.sha256; a rev not
+            # released, or a mismatch, falls back to the ship from here)
+            rel = cfg.get("ship", {}).get("release_url", "").format(rev=mrev) if mrev else ""
+            local = bool(md) and os.path.isfile(os.path.join(md, "mcc"))
+            if h["kind"] == "vast" and repo.get("ship_mcc") and re.fullmatch(r"[0-9a-f]{7,40}", mrev) and (local or rel):
                 chk = f'[ "$(cat /usr/VERSION 2>/dev/null)" = {mrev} ] || [ "$(cat /root/mcc.rev 2>/dev/null)" = {mrev} ]'
                 unp = (f'rm -rf /root/mcc-{mrev}.t && mkdir -p /root/mcc-{mrev}.t && zstd -q -d | tar -C /root/mcc-{mrev}.t -xf - && '
                        f'rm -rf /root/mcc-{mrev} && mv /root/mcc-{mrev}.t/{os.path.basename(md)} /root/mcc-{mrev} && rm -rf /root/mcc-{mrev}.t && '
@@ -106,11 +111,20 @@ def write_runner(cfg, j, h):
                 unpx = unp.replace("zstd -q -d |", "zstd -q -d --long=27 |").replace(
                     f"mv /root/mcc-{mrev}.t/{bn} /root/mcc-{mrev} &&",
                     f"mv /root/mcc-{mrev}.t/{bn} /root/mcc-{mrev} && {{ [ ! -d /root/mcc-{mrev}/linux-x64 ] || [ -e /root/mcc-{mrev}/linux-x64/ext ] || ln -s /usr/linux-x64/ext /root/mcc-{mrev}/linux-x64/ext; }} &&")
-                L += ["ph ship", f"if ! {R} {q(chk)} < /dev/null; then t_=$(date +%s); {mk}; "
-                      f"if {R} 'test -d /usr/linux-x64/ext' < /dev/null; then a_={q(A + '.noext.tar.zst')}; mk_ \"$a_\" --exclude={q(bn + '/linux-x64/ext')}; "
-                      f"else a_={q(A + '.tar.zst')}; mk_ \"$a_\" ''; fi; "
-                      f"{R} {q(unpx)} < \"$a_\" "
-                      f"&& echo \"coord: mcc {mrev} shipped ($(( $(date +%s) - t_ )) s)\" || echo 'coord: mcc ship failed: setup builds it'; fi"]
+                fromrel = ""
+                if rel:
+                    unpr = unpx.replace(f"/root/mcc-{mrev}.t/{bn} ", f"/root/mcc-{mrev}.t/mcc-{mrev} ")
+                    f_ = f"/root/mcc-{mrev}.rel"
+                    get = (f"curl -sfL --retry 2 -m 300 -o {f_} {q(rel)} && s_=$(curl -sfL --retry 2 -m 60 {q(rel + '.sha256')} | cut -d' ' -f1) && "
+                           f"[ -n \"$s_\" ] && [ \"$(sha256sum {f_} | cut -d' ' -f1)\" = \"$s_\" ] && {{ {unpr}; }} < {f_}; r_=$?; rm -f {f_}; exit $r_")
+                    fromrel = (f"if {R} {q(get)} < /dev/null; then echo \"coord: mcc {mrev} from its release ($(( $(date +%s) - t_ )) s)\"; "
+                               + ("el" if local else "else echo 'coord: mcc release fetch failed: setup builds it'; fi; ") )
+                ship = (f"{mk}; if {R} 'test -d /usr/linux-x64/ext' < /dev/null; then a_={q(A + '.noext.tar.zst')}; mk_ \"$a_\" --exclude={q(bn + '/linux-x64/ext')}; "
+                        f"else a_={q(A + '.tar.zst')}; mk_ \"$a_\" ''; fi; "
+                        f"{R} {q(unpx)} < \"$a_\" "
+                        f"&& echo \"coord: mcc {mrev} shipped ($(( $(date +%s) - t_ )) s)\" || echo 'coord: mcc ship failed: setup builds it'") if local else ""
+                body = (fromrel + (f"if true; then {ship}; fi; " if rel else f"{ship}; ")) if local else fromrel
+                L += ["ph ship", f"if ! {R} {q(chk)} < /dev/null; then t_=$(date +%s); {body}fi"]
             setup = repo.get("setup")
             if setup:
                 # (.coord-ready holds the hash of the -v variables setup ran with: other ones - a new MCC - run it again; jobs
