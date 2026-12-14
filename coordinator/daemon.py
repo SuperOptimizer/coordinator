@@ -82,7 +82,7 @@ def write_runner(cfg, j, h):
         if s.get("repo"):
             L += [f"{R} \"mkdir -p {os.path.dirname(W)} && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
                   f"git fetch -q --depth 1 {repo['url']} {s['sha']} && git checkout -q FETCH_HEAD && cd / && mv {W}.t {W}; }}\""
-                  " < /dev/null || { echo 'coord: the commit did not fetch (pushed?)'; rc=1; exit 1; }"]
+                  " < /dev/null || { r_=$?; [ $r_ = 255 ] && { echo 'coord: the host did not answer'; rc=255; exit 1; }; echo 'coord: the commit did not fetch (pushed?)'; rc=1; exit 1; }"]
             # (the job's mcc from this machine's install, zstd'd (~6 MB of 24), when the instance has not got it: a pod built it from
             # source (podmcc.sh) on the GPU's clock - minutes, and b864a48 did not build there at all, 2026-12-13. Small compressed
             # code desk->instance is allowed (the user, 2026-12-13); setup then finds /root/mcc.rev = MCC and builds nothing)
@@ -102,7 +102,7 @@ def write_runner(cfg, j, h):
                 # 95/96 with -v MCC=a8bb7ae ran on the checkout an earlier MCC had set up, its mcc and binaries, 2026-12-11)
                 vh = vhash(s)
                 L += [f"{R} {q(f'cd {W} && {pre} [ \"$(cat .coord-ready 2>/dev/null)\" = {vh} ] || {{ rm -f .coord-ready; ( {setup} ) > {W}.setup.log 2>&1 && echo {vh} > .coord-ready; }} || {{ tail -20 {W}.setup.log; exit 1; }}')}"
-                      " < /dev/null || { echo 'coord: setup failed'; rc=1; exit 1; }"]
+                      " < /dev/null || { r_=$?; [ $r_ = 255 ] && { echo 'coord: the host did not answer (setup)'; rc=255; exit 1; }; echo 'coord: setup failed'; rc=1; exit 1; }"]
         else: L += [f"{R} 'mkdir -p {W}' < /dev/null || {{ echo 'coord: the host did not answer'; rc=255; exit 1; }}"]
         # (a step that did not reach the host fails the job as the host's (255: requeued), not run on: a job whose files never
         # arrived ran nothing and was recorded done rc=0, 2026-12-13)
