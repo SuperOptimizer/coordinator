@@ -285,7 +285,9 @@ def place(cfg, c):
 CAPWAIT = {}   # (kind, shape) -> its kind's instance count when a spend cap refused it: tried again once that count falls
 
 def n_kind(c, k):
-    return sum(1 for x in c.execute("SELECT info FROM hosts WHERE kind='vast'").fetchall() if json.loads(x["info"] or "{}").get("for") == k)
+    # (instances up - not renters: one failing would read as a release)
+    return sum(1 for x in c.execute("SELECT info FROM hosts WHERE kind='vast' AND state IN ('idle','busy','busydrain','draining','lost')").fetchall()
+               if json.loads(x["info"] or "{}").get("for") == k)
 
 BACKOFF = {}   # (kind, shape) -> time before which it does not rent again (its last rental failed)
 
