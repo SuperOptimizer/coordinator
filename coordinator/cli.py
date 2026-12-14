@@ -19,8 +19,8 @@
       -S SECRET    a configured secret put on the instance for the job (ssh stdin, mode 600, deleted after)
       --keep-warm MIN  keep its instance up to MIN (<= 15) minutes after it, for your next job (submit
                    again soon: it lands warm, no boot or setup). Without it an idle instance goes after [vast] idle_destroy
-      --why REASON  required with -g 5090 / PRO 6000: kept only for -M over 24 or timing (--target, or a REASON naming
-                   timing); else rewritten to the default card (RTX 5060 Ti up to 16 GB, [vast] mid_gpus up to 24)
+      --why REASON  required with -g 5090 / PRO 6000 (over 24 GB in one card, its timing, a bug only it shows): kept in the
+                   spec and the job's events. Without -g the job gets the default card (5060 Ti up to 16 GB, mid_gpus up to 24)
       -A           every further `--` group is one arm of an A/B: arms run in turn on one host
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
   coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools | heal SLOT
@@ -105,11 +105,9 @@ def submit(a):
         why = spec.get("why", "")
         if not why: sys.exit(f"coord: -g {','.join(big)} needs --why REASON (over 24 GB in one card, or its timing); "
                              f"without -g the job gets the cheapest card that fits its -M")
-        if not (float(spec.get("vram") or 0) > 24 or spec.get("target") or re.search(r"tim(e|ing)|bench|perf", why, re.I)):
-            rest = [g for g in spec["gpu"] if g not in big]
-            spec["gpu_asked"] = spec["gpu"]; spec["gpu"] = rest
-            print(f"coord: -g {','.join(big)} rewritten to {'/'.join(rest) or 'the default card for -M ' + format(float(spec.get('vram') or 0), 'g') + ' GB'}: "
-                  f"5090s are for over 24 GB in one card or 5090 timing (--why: {why!r})", file=sys.stderr)
+        # (a stated reason is honoured - the owner knows the need: job 189, a bug only 32 GB cards show, was rewritten to a
+        # 5060 Ti by a word test of its reason and reproduced nothing, 2026-12-13. The reason goes in the spec and its events)
+        print(f"coord: -g {','.join(big)}: {why}", file=sys.stderr)
     if not spec.get("cmd"): sys.exit("coord submit: no command (-- CMD...)")
     if spec["kind"] not in kinds(): sys.exit(f"coord: kind is one of {' '.join(kinds())}")
     local_ok = any(spec["kind"] in p.get("kinds", []) for p in CFG["local"].values())
@@ -138,7 +136,7 @@ def submit(a):
     spec["submitted"] = time.time()   # (created moves when a job is requeued to the head; this does not)
     jid = c.execute("INSERT INTO jobs(owner,kind,spec,state,created,dedupe) VALUES(?,?,?,?,?,?)",
                     (spec["owner"], spec["kind"], json.dumps(spec), "queued", time.time(), spec.get("dedupe"))).lastrowid
-    ev(c, "submitted", jid); c.execute("COMMIT")
+    ev(c, "submitted" + (f" (-g {",".join(spec["gpu"])}: {spec["why"][:150]})" if spec.get("why") else ""), jid); c.execute("COMMIT")
     print(jid, flush=True)
     return waitjobs([jid], logs=True) if wait else 0
 
