@@ -282,6 +282,11 @@ def place(cfg, c):
         ev(c, f"placed on {h['name']}", j["id"], h["name"]); run[j["owner"]] = run.get(j["owner"], 0) + 1
     return want
 
+CAPWAIT = {}   # (kind, shape) -> its kind's instance count when a spend cap refused it: tried again once that count falls
+
+def n_kind(c, k):
+    return sum(1 for x in c.execute("SELECT info FROM hosts WHERE kind='vast'").fetchall() if json.loads(x["info"] or "{}").get("for") == k)
+
 BACKOFF = {}   # (kind, shape) -> time before which it does not rent again (its last rental failed)
 
 def rent_main(cfg, name, want, purpose):   # (the renter process: blocking; the daemon reads create.json and ssh after)
@@ -323,9 +328,16 @@ def scale(cfg, c, want, vs):
                 try: why = [l for l in open(os.path.join(cfg["state_dir"], "rent", n + ".log")).read().splitlines() if l.strip()][-1]
                 except Exception: why = "?"
                 why = why.replace(f"coord: rent {n}: ", "")
-                c.execute("DELETE FROM hosts WHERE name=?", (h["name"],)); ev(c, f"rental failed: {why[:200]}", host=h["name"])
-                hi = json.loads(h["info"] or "{}")   # (no offer: that kind and shape not again for 2 min; a spend cap: 10 min)
-                BACKOFF[(hi.get("for"), json.dumps(hi.get("want")))] = now + (V.get("cap_backoff", 600) if "cap" in why or "budget" in why else V.get("backoff", 120))
+                hi = json.loads(h["info"] or "{}"); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
+                m_ = re.search(r"spend: (\S+) \+\$([0-9.]+)/h passes its cap \$([0-9.]+)", why)
+                if m_:   # (a spend cap: working as designed - it waits for an instance of its kind to be released, not a retry every 2 min)
+                    used = sum(x["rate"] or 0 for x in c.execute("SELECT rate, info FROM hosts WHERE kind='vast'").fetchall()
+                               if json.loads(x["info"] or "{}").get("for") == hi.get("for"))
+                    ev(c, f"waiting: {m_.group(1)} cap (${used:.2f} of ${float(m_.group(3)):.2f}/h used, needs +${float(m_.group(2)):.2f}/h)", host=h["name"])
+                    CAPWAIT[(hi.get("for"), json.dumps(hi.get("want")))] = n_kind(c, hi.get("for"))
+                else:   # (no offer, none came up: that kind and shape not again for 2 min)
+                    ev(c, f"rental failed: {why[:200]}", host=h["name"])
+                    BACKOFF[(hi.get("for"), json.dumps(hi.get("want")))] = now + V.get("backoff", 120)
         elif h["state"] == "idle" and vs is not None and vs.get(n, ("gone",))[0] not in ("running", "loading"):
             # (an idle instance outbid, exited or gone: destroyed at once - a stopped one still bills its disk)
             DESTROY.append(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
@@ -373,6 +385,9 @@ def scale(cfg, c, want, vs):
         # the pool's max by one - no class waits behind another's long queue)
         bk = (s["kind"], json.dumps(list(shape)))
         if BACKOFF.get(bk, 0) > now: why[-1] += f"backoff {BACKOFF[bk] - now:.0f} s"; continue
+        if bk in CAPWAIT:
+            if n_kind(c, s["kind"]) >= CAPWAIT[bk]: why[-1] += "waiting for the spend cap: no instance of its kind released yet"; continue
+            del CAPWAIT[bk]
         mine = sum(1 for h in vh if json.loads(h["info"] or "{}").get("for") == s["kind"])
         kmax = cfg["kinds"].get(s["kind"], {}).get("max_instances", V["max_instances"])
         if mine >= kmax: why[-1] += f"kind at its {kmax}"; continue
