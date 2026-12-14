@@ -37,7 +37,7 @@ class Vast:
         q = {"rentable": {"eq": True}, "rented": {"eq": False}, "num_gpus": {"eq": int(want.get("ngpu") or 1)},
              "reliability2": {"gte": f["reliability"]},
              "inet_down_cost": {"lte": f["net_usd_per_tb"] / 1000}, "inet_up_cost": {"lte": f["net_usd_per_tb"] / 1000},
-             "gpu_ram": {"gte": max(f["gpu_gb"], float(want.get("vram") or 0)) * 1024},
+             "gpu_ram": {"gte": max(f["gpu_gb"] * 1024, float(want.get("vram") or 0) * 1024 * 0.97)},   # (daemon.vram_ok: one test)
              "cpu_cores_effective": {"gte": f["cpus"]}, "cpu_ram": {"gte": max(f["ram_gb"], float(want.get("ram") or 0)) * 1024},
              "disk_space": {"gte": d}, "cuda_max_good": {"gte": f["cuda"]}, "type": "bid" if bid else "on-demand",
              "order": [["dph_total", "asc"]], "limit": n}

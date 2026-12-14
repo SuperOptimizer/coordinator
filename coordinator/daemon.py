@@ -178,16 +178,23 @@ def longjob(cfg, s):   # (over [vast] ondemand_over_s, or -t 0 - no limit - or -
     t = int(s.get("maxtime") if s.get("maxtime") is not None else 1800)
     return t == 0 or bool(s.get("resume")) or t > cfg["vast"].get("ondemand_over_s", 3600)
 
+def vram_ok(gb, mib):   # (-M GB against a card's MiB, as the renter's filter has it: a "16 GB" card reports 16311 MiB)
+    return float(gb or 0) * 1024 * VRAM_SLACK <= float(mib or 1e9)
+
+VRAM_SLACK = 0.97
+
 def fits(cfg, s, h):
     if h["state"] != "idle": return False
     if s["where"] == "local":
         return h["kind"] == "local" and s["kind"] in cfg["local"].get(h["name"], {}).get("kinds", [])
     if h["kind"] != "vast": return False
     info = json.loads(h["info"] or "{}")
+    # (the same cards the renter may rent for it: its GPUs, and for a default-card job the fallback ones - a PRO 4000 rented
+    # as the fallback and then refused here was rented again every 2 min for job 179, 2026-12-13)
     g = gpus(cfg, s)
-    if g and info.get("gpu") not in g: return False
+    if g and info.get("gpu") not in g + (fallback(cfg, s) or []): return False
     if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
-    if float(s.get("vram") or 0) * 1024 > float(info.get("gpu_ram") or 1e9): return False
+    if not vram_ok(s.get("vram"), info.get("gpu_ram")): return False
     if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
     if float(s.get("disk") or 0) > float(info.get("disk") or 1e9): return False   # (--disk: an instance with less is not its)
     if (s.get("ondemand") or longjob(cfg, s)) and info.get("bid"):
@@ -320,7 +327,7 @@ def place(cfg, c):
         s["ran_gpu"] = h["type"]   # (what it got, beside what it asked: the dashboard shows both)
         c.execute("UPDATE jobs SET state='running', host=?, started=?, pid=?, pstart=?, spec=? WHERE id=?",
                   (h["name"], time.time(), pid, pstart(pid), json.dumps(s), j["id"]))
-        c.execute("UPDATE hosts SET state='busy', job=?, used=? WHERE name=?", (j["id"], time.time(), h["name"]))
+        c.execute("UPDATE hosts SET state='busy', job=?, used=?, info=json_set(coalesce(info,'{}'), '$.served', 1) WHERE name=?", (j["id"], time.time(), h["name"]))
         ev(c, f"placed on {h['name']}", j["id"], h["name"]); run[j["owner"]] = run.get(j["owner"], 0) + 1
     return want
 
@@ -351,6 +358,22 @@ def held(cfg, c, now):
         if h: out.add(h["name"])
     return out
 
+def norent(cfg, c, h):
+    """a host rented for a job and destroyed without ever serving it: counted against the job; the second time the job is
+    held (not rented for again) and its owner flagged - job 179's PRO 4000s were rented and refused every 2 min, 2026-12-13"""
+    hi = json.loads(h["info"] or "{}")
+    if hi.get("served") or not hi.get("job"): return
+    j = c.execute("SELECT * FROM jobs WHERE id=? AND state='queued'", (hi["job"],)).fetchone()
+    if not j: return
+    s = json.loads(j["spec"]); s["unserved"] = int(s.get("unserved") or 0) + 1
+    if s["unserved"] < 2:
+        c.execute("UPDATE jobs SET spec=? WHERE id=?", (json.dumps(s), j["id"])); return
+    c.execute("UPDATE jobs SET state='held', spec=? WHERE id=?", (json.dumps(s), j["id"]))
+    why = f"held: two instances rented for it ({hi.get('gpu')}) were never given it - its spec and the placement disagree"
+    ev(c, why, j["id"], h["name"])
+    fd = os.path.join(cfg["state_dir"], "flags", j["owner"] or "unknown"); os.makedirs(fd, exist_ok=True)
+    open(os.path.join(fd, str(j["id"])), "w").write(f"{time.strftime('%Y-%m-%d %H:%M')} job {j['id']} {why}; coord cancel and resubmit\n")
+
 def scale(cfg, c, want, vs):
     if not cfg["vast"]["enabled"]: return
     from coordinator.vast import Vast
@@ -362,7 +385,8 @@ def scale(cfg, c, want, vs):
         if h["state"] == "renting" and not alive(h["pid"], h["pstart"]):
             d = os.path.join(cfg["state_dir"], "vast", n)
             if os.path.exists(os.path.join(d, "ssh")) and os.path.exists(os.path.join(d, "create.json")):
-                info = dict(json.load(open(os.path.join(d, "create.json"))), **{"for": json.loads(h["info"] or "{}").get("for")})
+                hi0 = json.loads(h["info"] or "{}")
+                info = dict(json.load(open(os.path.join(d, "create.json"))), **{"for": hi0.get("for"), "job": hi0.get("job")})
                 c.execute("UPDATE hosts SET state='idle', rate=?, type=?, used=?, info=? WHERE name=?",
                           (info.get("rate", 0), info.get("gpu"), now, json.dumps(info), h["name"]))
                 ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h, created {int(info.get('t') or now)}", host=h["name"])
@@ -397,6 +421,7 @@ def scale(cfg, c, want, vs):
                 Vast(cfg).ban(hi["machine"], hours=V.get("slow_ban_hours", 2)); ev(c, f"left out machine {hi['machine']} {V.get('slow_ban_hours', 2)} h: {hi['lost']} mid-job", host=h["name"])
             DESTROY.append(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
             ev(c, "destroyed: " + ("lost" if h["state"] == "lost" else "failing" if h["fails"] >= 3 else "idle"), host=h["name"])
+            norent(cfg, c, h)
     # (a kind over its max_instances - the max lowered, or hosts adopted: its extra instances drain - no new jobs,
     # destroyed once their job ends)
     vh = c.execute("SELECT * FROM hosts WHERE kind='vast' AND state IN ('idle','busy')").fetchall()
@@ -461,7 +486,7 @@ def scale(cfg, c, want, vs):
                              stdout=open(os.path.join(cfg["state_dir"], "rent", name + ".log"), "a"), stderr=subprocess.STDOUT)
         c.execute("INSERT INTO hosts(name,kind,type,state,created,pid,pstart,info) VALUES(?,?,?,?,?,?,?,?)",
                   ("vast:" + name, "vast", "/".join(gpus(cfg, s) or []) or "any", "renting", now, p.pid, pstart(p.pid),
-                   json.dumps({"want": list(shape), "for": s["kind"]})))
+                   json.dumps({"want": list(shape), "for": s["kind"], "job": j["id"]})))
         ev(c, f"renting for job {j['id']} ({s['kind']})", j["id"], "vast:" + name)
         renting += 1; vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
     open(os.path.join(cfg["state_dir"], "scale.txt"), "w").write(time.strftime("%H:%M:%S ") + "\n".join(why[:40]) + "\n")

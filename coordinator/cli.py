@@ -194,7 +194,7 @@ def cancel(a):
     r = c.execute("SELECT * FROM jobs WHERE id=?", (int(a[0]),)).fetchone()
     if not r: c.execute("ROLLBACK"); sys.exit("coord: no such job")
     if r["owner"] != me() and os.environ.get("COORD_ADMIN") != "1": c.execute("ROLLBACK"); sys.exit(f"coord: job {a[0]} is {r['owner']}'s")
-    if r["state"] == "queued": c.execute("UPDATE jobs SET state='cancelled', ended=? WHERE id=?", (time.time(), r["id"]))
+    if r["state"] in ("queued", "held"): c.execute("UPDATE jobs SET state='cancelled', ended=? WHERE id=?", (time.time(), r["id"]))
     elif r["state"] == "running":
         if alive(r["pid"], r["pstart"]): os.killpg(r["pid"], signal.SIGTERM)   # (the runner's own session, recorded)
         c.execute("UPDATE jobs SET state='cancelling' WHERE id=?", (r["id"],))
