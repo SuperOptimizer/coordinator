@@ -120,9 +120,18 @@ def coord_segments(cfg, c, t0, t1, now):
         if m.startswith("renting"): cur[n] = {"a": e["t"], "rate": 0, "up": None}
         elif m.startswith("up:") and n in cur:
             r = re.search(r"\$([0-9.]+)/h", m); cur[n]["rate"] = float(r.group(1)) if r else 0; cur[n]["up"] = e["t"]
-        elif (m.startswith("destroyed") or m.startswith("rental failed") or "gone" in m[:40]) and n in cur:
-            x = cur.pop(n); out.setdefault(pre + n, []).append((x["a"], e["t"], x["rate"], x["up"]))
-    for n, x in cur.items(): out.setdefault(pre + n, []).append((x["a"], now, x["rate"], x["up"]))
+            # (billed from the instance's create, not the rent request: a renter searching, or failing and retrying under the
+            # same name, bills nothing - counted as boot it put cq-q0 at 0.96 h of boot, 2026-12-13. Before "created" was in
+            # the event: at most deploy_wait before up)
+            k = re.search(r"created (\d+)", m)
+            cur[n]["a"] = float(k.group(1)) if k else max(cur[n]["a"], e["t"] - cfg["vast"].get("boot_default_s", 300))
+        elif m.startswith("rental failed") and n in cur:
+            cur.pop(n)   # (no instance: nothing billed)
+        elif (m.startswith("destroyed") or "gone" in m[:40]) and n in cur:
+            x = cur.pop(n)
+            if x["up"]: out.setdefault(pre + n, []).append((x["a"], e["t"], x["rate"], x["up"]))
+    for n, x in cur.items():
+        if x["up"]: out.setdefault(pre + n, []).append((x["a"], now, x["rate"], x["up"]))
     return {k: [x for x in v if x[1] > t0 and x[0] < t1] for k, v in out.items()}
 
 def paid(c, t0, t1):

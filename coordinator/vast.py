@@ -66,8 +66,26 @@ class Vast:
             o["_score"] = o["_rate"] * (hrs + gi * 8000 / down / 3600) + gi * (o.get("inet_down_cost") or 0) \
                 + go * (o.get("inet_up_cost") or 0)
             out.append(o)
+        bt = self.boots(); bd = self.c.get("boot_default_s", 300); jh = max(float(hrs or 1), 0.1)
+        for o in out:   # (the boot share of the job's hours, at the offer's rate)
+            o["_boot_s"] = bt.get(o.get("machine_id"), bd); o["_score"] += o["_rate"] * o["_boot_s"] / 3600 / jh
         out.sort(key=lambda o: o["_score"])
         return out
+
+    # ---- boot time: billed with nothing running (26% of billed time, 2026-12-13): each machine's boots kept, and an offer's
+    # score charged its expected boot - the machine's mean, else boot_default_s - at its rate
+    def boot(self, machine, secs):
+        if machine is None: return
+        with open(os.path.join(self.dir, "boots"), "a") as f: f.write(f"{int(time.time())} {machine} {int(secs)}\n")
+
+    def boots(self):
+        b = {}
+        try:
+            for l in open(os.path.join(self.dir, "boots")):
+                p = l.split()
+                if len(p) == 3: b.setdefault(int(p[1]), []).append(int(p[2]))
+        except FileNotFoundError: pass
+        return {m: sum(v[-5:]) / len(v[-5:]) for m, v in b.items()}
 
     # ---- instances
     def instances(self, all_labels=False):
@@ -157,7 +175,9 @@ class Vast:
                     "driver": o.get("driver_version"), "inet_down": o.get("inet_down"), "inet_up": o.get("inet_up")}
             json.dump(info, open(os.path.join(d, "create.json"), "w"))
             print(f"vast: {name} = instance {info['id']}: {o.get('gpu_name')} x{o.get('num_gpus')} ${o['_rate']:.3f}/h", file=sys.stderr)
+            t_up = time.time()
             if self.wait_ssh(name, info["id"], self.c["deploy_wait"]):
+                self.boot(o.get("machine_id"), time.time() - t_up)
                 info["tags"] = self.probe(name); self.remember(o.get("machine_id"), info["tags"])
                 json.dump(info, open(os.path.join(d, "create.json"), "w"))
                 if set(want.get("require") or []) <= set(info["tags"]): return info
@@ -166,6 +186,7 @@ class Vast:
             print(f"vast: {name} not up in {self.c['deploy_wait']} s: destroyed, machine left out", file=sys.stderr)
             # (slow to start - a large image pulled - is not a broken machine: left out 2 h, not blacklist_days)
             self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id"), hours=self.c.get("slow_ban_hours", 2)); self.unspend(name)
+            self.boot(o.get("machine_id"), self.c["deploy_wait"])
         raise RuntimeError("vast: no offer came up" if tried else "vast: no offer passes the filters")
 
     PROBE = r"""a=$(sed -n 's/^RmProfilingAdminOnly: *//p' /proc/driver/nvidia/params 2>/dev/null)

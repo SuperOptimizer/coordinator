@@ -316,11 +316,16 @@ def scale(cfg, c, want, vs):
                 info = dict(json.load(open(os.path.join(d, "create.json"))), **{"for": json.loads(h["info"] or "{}").get("for")})
                 c.execute("UPDATE hosts SET state='idle', rate=?, type=?, used=?, info=? WHERE name=?",
                           (info.get("rate", 0), info.get("gpu"), now, json.dumps(info), h["name"]))
-                ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h", host=h["name"])
+                ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h, created {int(info.get('t') or now)}", host=h["name"])
             else:
-                c.execute("DELETE FROM hosts WHERE name=?", (h["name"],)); ev(c, "rental failed", host=h["name"])
-                hi = json.loads(h["info"] or "{}")   # (a cap or no offer: that kind and shape not again for 2 min; other shapes go on)
-                BACKOFF[(hi.get("for"), json.dumps(hi.get("want")))] = now + V.get("backoff", 120)
+                # (its reason, the renter's last line - a spend cap, no offer, none came up: the event said only "rental failed"
+                # and it repeated every 2 min for hours, 2026-12-13)
+                try: why = [l for l in open(os.path.join(cfg["state_dir"], "rent", n + ".log")).read().splitlines() if l.strip()][-1]
+                except Exception: why = "?"
+                why = why.replace(f"coord: rent {n}: ", "")
+                c.execute("DELETE FROM hosts WHERE name=?", (h["name"],)); ev(c, f"rental failed: {why[:200]}", host=h["name"])
+                hi = json.loads(h["info"] or "{}")   # (no offer: that kind and shape not again for 2 min; a spend cap: 10 min)
+                BACKOFF[(hi.get("for"), json.dumps(hi.get("want")))] = now + (V.get("cap_backoff", 600) if "cap" in why or "budget" in why else V.get("backoff", 120))
         elif h["state"] == "idle" and vs is not None and vs.get(n, ("gone",))[0] not in ("running", "loading"):
             # (an idle instance outbid, exited or gone: destroyed at once - a stopped one still bills its disk)
             DESTROY.append(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
