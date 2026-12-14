@@ -267,8 +267,8 @@ def prof(cfg, c, t0, t1, now, by="owner"):
         jid = j.get("job"); jid = int(str(jid).lstrip("#").split()[0]) if str(jid).lstrip("#").split()[0].isdigit() else None
         m = meta.get(jid); inst = A["inst"].get(j["inst"], {})
         k = (m["owner"] if m else "?") if by == "owner" else (inst.get("gpu") or J.loads(m["spec"]).get("ran_gpu") if m else "?") if by == "gpu" else str(jid or j.get("job"))
-        r = g[k or "?"]; r["usd"] += j.get("cost", 0); r["waste"] += j.get("waste", 0); r["busy_h"] += j.get("busy", 0) / 3600
-        r["h"] += (j.get("s", 0) or 0) / 3600 if isinstance(j.get("s"), (int, float)) else 0; r["n"] += 1
+        r = g[k or "?"]; r["usd"] += j.get("cost") or 0; r["waste"] += j.get("waste") or 0; r["busy_h"] += (j.get("busy") or 0) / 3600
+        r["n"] += 1   # (waste and busy are None for a job time with no samples: counted as 0, its $ in usd)
     out["rows"] = sorted(({"key": k, **v} for k, v in g.items()), key=lambda r: -r["usd"])
     return out
 
