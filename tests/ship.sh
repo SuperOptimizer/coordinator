@@ -1,0 +1,45 @@
+#!/bin/sh
+# tests/ship.sh: a repo with ship_mcc gets the job's mcc from this machine's install (zstd over the instance's ssh) when the
+# instance has not got it, and its setup then finds /root/mcc.rev = MCC (a fake instance: its ssh runs here, /root in the
+# test's directory); a second job with the same MCC ships nothing
+set -u
+R=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+git init -q "$T/repo" && echo x > "$T/repo/f" && git -C "$T/repo" add f && git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm x
+SHA=$(git -C "$T/repo" rev-parse HEAD)
+mkdir -p "$T/root" "$T/st/vast/t" "$T/mccs/mcc-abc1234/cuda"
+printf '#!/bin/sh\necho fake mcc\n' > "$T/mccs/mcc-abc1234/mcc"; chmod +x "$T/mccs/mcc-abc1234/mcc"; echo abc1234 > "$T/mccs/mcc-abc1234/VERSION"
+printf '#!/bin/sh\nc=$(printf "%%s" "$*" | sed "s#/root/#%s/root/#g; s#/usr/VERSION#%s/none#g")\nexec env -u COORD_JOB sh -c "$c"\n' "$T" "$T" > "$T/st/vast/t/ssh"
+cat > "$T/c.toml" <<EOF
+state_dir = "$T/st"
+[vast]
+enabled = true
+label_prefix = "cq-"
+[ship]
+mcc_dir = "$T/mccs/mcc-{rev}"
+[repos.r]
+url = "$T/repo"
+ship_mcc = true
+setup = 'if [ "\$(cat /root/mcc.rev 2>/dev/null)" != "\$MCC" ]; then echo BUILT-MCC; fi; /root/mcc > got.txt'
+EOF
+PYTHONPATH=$R COORD_CONFIG=$T/c.toml TD=$T SHA=$SHA python3 - <<'EOF' || { echo "FAIL: ship"; exit 1; }
+import json, os, time
+from coordinator import config, daemon
+cfg = config.load(); T = os.environ["TD"]
+daemon.preflight = lambda jd, R, gpu="": []; daemon.fresh = lambda jd, R: []
+h = {"name": "vast:t", "kind": "vast", "info": "{}", "type": "x"}
+def run(i):
+    s = {"kind": "perf", "where": "vast", "repo": "r", "sha": os.environ["SHA"], "vars": {"MCC": "abc1234"}, "cmd": ["cat", "got.txt"],
+         "maxtime": 60, "secrets": [], "env": {}, "fetch": [], "files": {}}
+    daemon.write_runner(cfg, {"id": i, "spec": json.dumps(s), "owner": "me"}, h)
+    for _ in range(300):
+        if os.path.exists(daemon.jobdir(cfg, i) + "/exit"): break
+        time.sleep(0.1)
+    return open(daemon.jobdir(cfg, i) + "/log").read()
+l1 = run(1)
+assert "coord: mcc abc1234 shipped" in l1 and "fake mcc" in l1 and "BUILT-MCC" not in l1, l1
+assert open(f"{T}/root/mcc.rev").read().strip() == "abc1234" and os.path.islink(f"{T}/root/mcc"), os.listdir(T + "/root")
+l2 = run(2)
+assert "shipped" not in l2 and "fake mcc" in l2, l2
+print("PASS")
+EOF

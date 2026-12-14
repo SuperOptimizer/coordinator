@@ -81,6 +81,19 @@ def write_runner(cfg, j, h):
             L += [f"{R} \"mkdir -p {os.path.dirname(W)} && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
                   f"git fetch -q --depth 1 {repo['url']} {s['sha']} && git checkout -q FETCH_HEAD && cd / && mv {W}.t {W}; }}\""
                   " < /dev/null || { echo 'coord: the commit did not fetch (pushed?)'; rc=1; exit 1; }"]
+            # (the job's mcc from this machine's install, zstd'd (~6 MB of 24), when the instance has not got it: a pod built it from
+            # source (podmcc.sh) on the GPU's clock - minutes, and b864a48 did not build there at all, 2026-12-13. Small compressed
+            # code desk->instance is allowed (the user, 2026-12-13); setup then finds /root/mcc.rev = MCC and builds nothing)
+            mrev = (s.get("vars") or {}).get("MCC", "")
+            md = os.path.expanduser(cfg.get("ship", {}).get("mcc_dir", "~/.local/mcc-{rev}").format(rev=mrev)) if mrev else ""
+            if h["kind"] == "vast" and repo.get("ship_mcc") and re.fullmatch(r"[0-9a-f]{7,40}", mrev) and os.path.isfile(os.path.join(md, "mcc")):
+                chk = f'[ "$(cat /usr/VERSION 2>/dev/null)" = {mrev} ] || [ "$(cat /root/mcc.rev 2>/dev/null)" = {mrev} ]'
+                unp = (f'rm -rf /root/mcc-{mrev}.t && mkdir -p /root/mcc-{mrev}.t && zstd -q -d | tar -C /root/mcc-{mrev}.t -xf - && '
+                       f'rm -rf /root/mcc-{mrev} && mv /root/mcc-{mrev}.t/{os.path.basename(md)} /root/mcc-{mrev} && rm -rf /root/mcc-{mrev}.t && '
+                       f'ln -sfn /root/mcc-{mrev}/mcc /root/mcc && echo {mrev} > /root/mcc.rev')
+                L += [f"if ! {R} {q(chk)} < /dev/null; then t_=$(date +%s); "
+                      f"tar -C {q(os.path.dirname(md))} -chf - {q(os.path.basename(md))} | nice -n 19 zstd -q -T2 -12 | {R} {q(unp)} "
+                      f"&& echo \"coord: mcc {mrev} shipped ($(( $(date +%s) - t_ )) s)\" || echo 'coord: mcc ship failed: setup builds it'; fi"]
             setup = repo.get("setup")
             if setup:
                 # (.coord-ready holds the hash of the -v variables setup ran with: other ones - a new MCC - run it again; jobs
