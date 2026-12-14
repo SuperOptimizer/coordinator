@@ -401,7 +401,10 @@ def place(cfg, c):
         ev(c, f"placed on {h['name']}", j["id"], h["name"]); run[j["owner"]] = run.get(j["owner"], 0) + 1
     return want
 
-CAPWAIT = {}   # (kind, shape) -> its kind's instance count when a spend cap refused it: tried again once that count falls
+CAPWAIT = {}   # (kind, shape) -> (its kind's instance count, time) when a spend cap refused it: tried again once that count
+# falls, or after capwait_s (300: the ledger's approval window) - the refusal can come from what the count does not see (a
+# renter's approval, a superseded or unknown instance, another label's rate in the total), and then the count never falls
+# (2026-12-14: two 5060 Ti jobs waited 90 min behind one long perf job after the 5090s that filled the cap were gone)
 
 def n_kind(c, k):
     # (instances up - not renters: one failing would read as a release)
@@ -472,7 +475,7 @@ def scale(cfg, c, want, vs):
                     used = sum(x["rate"] or 0 for x in c.execute("SELECT rate, info FROM hosts WHERE kind='vast'").fetchall()
                                if json.loads(x["info"] or "{}").get("for") == hi.get("for"))
                     ev(c, f"waiting: {m_.group(1)} cap (${used:.2f} of ${float(m_.group(3)):.2f}/h used, needs +${float(m_.group(2)):.2f}/h)", host=h["name"])
-                    CAPWAIT[(hi.get("for"), json.dumps(hi.get("want")))] = n_kind(c, hi.get("for"))
+                    CAPWAIT[(hi.get("for"), json.dumps(hi.get("want")))] = (n_kind(c, hi.get("for")), now)
                 else:   # (no offer, none came up: that kind and shape not again for 2 min)
                     ev(c, f"rental failed: {why[:200]}", host=h["name"])
                     BACKOFF[(hi.get("for"), json.dumps(hi.get("want")))] = now + V.get("backoff", 120)
@@ -528,7 +531,9 @@ def scale(cfg, c, want, vs):
         bk = (s["kind"], json.dumps(list(shape)))
         if BACKOFF.get(bk, 0) > now: why[-1] += f"backoff {BACKOFF[bk] - now:.0f} s"; continue
         if bk in CAPWAIT:
-            if n_kind(c, s["kind"]) >= CAPWAIT[bk]: why[-1] += "waiting for the spend cap: no instance of its kind released yet"; continue
+            n0, t0 = CAPWAIT[bk]; cw = V.get("capwait_s", 300)
+            if n_kind(c, s["kind"]) >= n0 and now - t0 < cw:
+                why[-1] += f"waiting for the spend cap: no instance of its kind released yet (asks again in {t0 + cw - now:.0f} s)"; continue
             del CAPWAIT[bk]
         mine = sum(1 for h in vh if json.loads(h["info"] or "{}").get("for") == s["kind"])
         kmax = cfg["kinds"].get(s["kind"], {}).get("max_instances", V["max_instances"])
