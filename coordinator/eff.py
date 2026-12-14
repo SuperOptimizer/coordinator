@@ -104,11 +104,26 @@ def gate_runs(cfg, t0, t1):
     return out
 
 def coord_jobs(cfg, c, t0, t1, now):
-    pre = cfg["vast"].get("label_prefix", "cq-"); out = {}
-    for j in c.execute("SELECT id, host, kind, owner, started, ended, cost FROM jobs WHERE host LIKE 'vast:%' AND started IS NOT NULL "
-                       "AND started < ? AND coalesce(ended, ?) > ?", (t1, now, t0)):
-        out.setdefault(pre + j["host"][5:], []).append((j["started"], j["ended"] or now, "job", f"#{j['id']} {j['kind']} {j['owner'] or ''}".strip()))
-    return out
+    """each run of a job on an instance, from the events: "placed on vast:qN" to that job's next end - done, failed,
+    cancelled, lost, requeued, preempted, unhealthy. The jobs table keeps only a job's last run: a run before a requeue
+    (job 121's 51 min on a 4x5090) was left out and its time read as the instance idle, 2026-12-13"""
+    pre = cfg["vast"].get("label_prefix", "cq-"); out = {}; cur = {}
+    meta = {r["id"]: f"#{r['id']} {r['kind']} {r['owner'] or ''}".strip() for r in c.execute("SELECT id, kind, owner FROM jobs")}
+    ends = ("done", "failed", "cancelled", "LOST", "host lost", "runner lost", "host preempted", "host unhealthy", "requeued")
+    for e in c.execute("SELECT t, host, job, msg FROM events WHERE job IS NOT NULL AND t < ? AND t > ? ORDER BY t", (t1, t0 - 2 * 86400)):
+        m = e["msg"]
+        if m.startswith("placed on vast:"): cur[e["job"]] = (e["t"], m.split("placed on vast:", 1)[1].split()[0])
+        elif e["job"] in cur and any(m.startswith(x) for x in ends):
+            a, n = cur.pop(e["job"]); out.setdefault(pre + n, []).append((a, e["t"], "job", meta.get(e["job"], f"#{e['job']}")))
+    seen = {x[3].split()[0] for v in out.values() for x in v} | {meta.get(k, f"#{k}").split()[0] for k in cur}
+    for j in c.execute("SELECT id, host, kind, owner, started, ended FROM jobs WHERE host LIKE 'vast:%' AND started IS NOT NULL "
+                       "AND started < ? AND coalesce(ended, ?) > ?", (t1, now, t0)):   # (a job with no events: its table run)
+        if f"#{j['id']}" not in seen:
+            out.setdefault(pre + j["host"][5:], []).append((j["started"], j["ended"] or now, "job", meta.get(j["id"], f"#{j['id']}")))
+    for jid, (a, n) in cur.items():   # (still running: to now, if the table agrees)
+        r = c.execute("SELECT state FROM jobs WHERE id=?", (jid,)).fetchone()
+        if r and r["state"] in ("running", "cancelling"): out.setdefault(pre + n, []).append((a, now, "job", meta.get(jid, f"#{jid}")))
+    return {k: [x for x in v if x[1] > t0 and x[0] < t1] for k, v in out.items()}
 
 def coord_segments(cfg, c, t0, t1, now):
     """the coordinator's instances' lives from its events (before sampling began, or for one never sampled):
