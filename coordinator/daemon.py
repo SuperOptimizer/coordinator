@@ -2,7 +2,7 @@
 across owners, then age; a host that has the job's build first, then the cheapest), rents for the jobs no host took
 (within the caps), and destroys idle instances. All state is in the database: a restart re-adopts the running jobs by
 their recorded runner pid and its start time, and their exit files."""
-import hashlib, json, os, shlex, sqlite3, subprocess, sys, time
+import hashlib, json, os, re, shlex, sqlite3, subprocess, sys, time
 from coordinator.common import db, ev, pstart, alive, redact
 
 def jobdir(cfg, jid): return os.path.join(cfg["state_dir"], "jobs", str(jid))
