@@ -14,6 +14,7 @@ kinds = ["cpu"]
 [repos.r]
 url = "$T/repo"
 local_setup = 'echo "\$MCC" > mcc.rev; echo "\$MCC" >> $T/setups'
+local_cold_count = 'ls | wc -l'
 EOF
 export COORD_CONFIG=$T/c.toml
 C="python3 $R/coordinator/cli.py"
@@ -26,5 +27,10 @@ $C wait "$A" "$B" "$D" > /dev/null 2>&1 || fail=1
 $C logs "$A" | grep -q '^aaa$' || { echo "job A did not see aaa"; fail=1; }
 $C logs "$B" | grep -q '^bbb$' || { echo "job B ran on aaa's setup"; fail=1; }
 $C logs "$D" | grep -q '^bbb$' || { echo "job D"; fail=1; }
+# (the phase timeline and the cold count: the repo's local_cold_count before and after the run - E makes 3 files)
+E=$($C submit -k cpu -w local -r r -s "$SHA" -v MCC=bbb -a "$D" -- sh -c 'touch n1 n2 n3')
+$C wait "$E" > /dev/null 2>&1 || fail=1
+grep -q '"cold": 3' "$T/state/jobs/$E/record.json" || { echo "cold count: $(grep cold "$T/state/jobs/$E/record.json")"; fail=1; }
+grep -q '"run"' "$T/state/jobs/$E/record.json" || { echo "no run phase"; cat "$T/state/jobs/$E/phases"; fail=1; }
 [ "$(cat "$T/setups" 2>/dev/null | tr '\n' ' ')" = "aaa bbb " ] || { echo "setups: $(cat "$T/setups" 2>/dev/null | tr '\n' ' ') (want: aaa bbb)"; fail=1; }
 [ $fail = 0 ] && echo PASS || { echo FAIL; tail -20 "$T/d.log"; exit 1; }

@@ -25,5 +25,6 @@ $C logs "$B" | grep -q armB || fail=1
 grep -q out "$T/state/jobs/$A/out/o.txt" || fail=1
 grep -q '"o.txt"' "$T/state/jobs/$A/record.json" || fail=1
 [ -f "$T/state/done/t1/$A" ] || fail=1
+grep -q '"run"' "$T/state/jobs/$A/record.json" || { echo "no phases in the record"; fail=1; }
 $C ls --all
 [ $fail = 0 ] && echo PASS || { echo FAIL; cat "$T/d.log"; exit 1; }

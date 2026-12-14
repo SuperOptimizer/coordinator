@@ -272,11 +272,31 @@ def prof(cfg, c, t0, t1, now, by="owner"):
     out["rows"] = sorted(({"key": k, **v} for k, v in g.items()), key=lambda r: -r["usd"])
     return out
 
+def phases_cli(c, since, days):
+    """coord prof phases: the jobs' phase timelines (record.json "phases", "cold") summed by phase and by owner"""
+    tot = {}; own = {}; cold = {}; n = 0
+    for r in c.execute("SELECT owner, record FROM jobs WHERE ended >= ? AND record IS NOT NULL", (since,)):
+        rec = json.loads(r["record"] or "{}")
+        if not rec.get("phases"): continue
+        n += 1; o = own.setdefault(r["owner"] or "?", {})
+        for k, v in rec["phases"]:
+            k = "run" if k.startswith("run") else k
+            tot[k] = tot.get(k, 0) + v; o[k] = o.get(k, 0) + v
+        if rec.get("cold") is not None: cold[r["owner"] or "?"] = cold.get(r["owner"] or "?", 0) + rec["cold"]
+    T = sum(tot.values()) or 1
+    print(f"{days:g} d: {n} jobs with a timeline, {T/3600:.2f} h: " + ", ".join(f"{k} {100*v/T:.0f}% ({v/60:.0f} min)" for k, v in sorted(tot.items(), key=lambda kv: -kv[1])))
+    for o, d in sorted(own.items(), key=lambda kv: -sum(kv[1].values())):
+        t = sum(d.values()) or 1
+        print(f"{o[:16]:16} {t/60:7.0f} min: " + ", ".join(f"{k} {100*v/t:.0f}%" for k, v in sorted(d.items(), key=lambda kv: -kv[1]) if v)
+              + (f"; {cold[o]} cold compiles" if o in cold else ""))
+    return 0
+
 def prof_cli(cfg, c, a):
     by = "owner"; days = 1; now = time.time()
     for x in a:
-        if x in ("owner", "gpu", "job"): by = x
+        if x in ("owner", "gpu", "job", "phases"): by = x
         elif x.startswith("--days="): days = float(x.split("=", 1)[1])
+    if by == "phases": return phases_cli(c, now - days * 86400, days)
     P = prof(cfg, c, now - days * 86400, now, now, by)
     T = P["total"]
     print(f"{days:g} d: ${T['cost']:.2f} on {T['billed']/3600:.1f} billed instance-h, {100*T['eff']:.1f}% GPU-busy, ${T['waste']:.2f} not on a busy GPU")

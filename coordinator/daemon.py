@@ -20,6 +20,9 @@ def write_runner(cfg, j, h):
     T = int(s["maxtime"])
     L = [f"# coordinator job {j['id']} on {h['name']}", "set -u", f"export COORD_JOB={j['id']}", "t0=$(date +%s)",
          f"exec > {q(jd)}/log 2>&1 < /dev/null",
+         # (the job's phase timeline, jobs/ID/phases "NAME EPOCH" a line: where its wall went - checkout, setup, run, fetch -
+         # in its record, `coord status` and `coord prof job`; "cold N" the cold compiles its run made, where the repo says how)
+         f"ph() {{ echo \"$1 $(date +%s)\" >> {q(jd)}/phases; }}", f": > {q(jd)}/phases", "ph start",   # (a requeued run's own)
          # (any way out writes the exit file: an early exit - a fetch or a setup failing - left none, and the job was
          # taken for a lost runner and placed on the same host again)
          f"trap '[ -f {q(jd)}/exit ] || {{ echo \"${{rc:-1}} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; }}' EXIT"]
@@ -38,7 +41,8 @@ def write_runner(cfg, j, h):
         L += ["rc=0"]
         for k, a in enumerate(arms):
             if len(arms) > 1: L += [f"echo '=== arm {k}: {' '.join(a)[:200]}'"]
-            L += [f"timeout {T} {' '.join(q(x) for x in a)} || rc=$?"]
+            L += [f"ph run{k if len(arms) > 1 else ''}", f"timeout {T} {' '.join(q(x) for x in a)} || rc=$?"]
+        L += ["ph end"]
         for f in s.get("fetch", []):   # (the files to bring back: into out/, as from an instance)
             L += [f"mkdir -p {q(out)}/\"$(dirname {q(f)})\" && cp {q(f)} {q(out)}/{q(f)} || echo 'coord: no {f}'"]
     else:   # (an instance over ssh; or a local slot with a repo: the same steps, run here, in a checkout of the state dir)
@@ -51,7 +55,7 @@ def write_runner(cfg, j, h):
             R = "sh -c"; s = dict(s, secrets=[])   # (a local job reads the site's files itself)
             # (the repo's local_setup / local_pre / local_post / local_env here: the instance ones assume an image's paths)
             repo = {"url": repo.get("url"), "setup": repo.get("local_setup", ""), "pre": repo.get("local_pre", ""),
-                    "post": repo.get("local_post", ""), "env": repo.get("local_env", {})}
+                    "post": repo.get("local_post", ""), "env": repo.get("local_env", {}), "cold_count": repo.get("local_cold_count", "")}
             L += [f"mkdir -p {q(os.path.dirname(W))}", f"exec 8> {q(W)}.lock", "flock -x 8"]   # (one setup at a time)
         else:
             name = h["name"].split(":", 1)[1]
@@ -80,7 +84,7 @@ def write_runner(cfg, j, h):
             else: L += [f"{R} \"{put}\" < {q(f)} || exit 1"]
         pre = f"export COORD_JOB={j['id']}; " + vars_.replace("\n", "; ")
         if s.get("repo"):
-            L += [f"{R} \"mkdir -p {os.path.dirname(W)} && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
+            L += ["ph checkout", f"{R} \"mkdir -p {os.path.dirname(W)} && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
                   f"git fetch -q --depth 1 {repo['url']} {s['sha']} && git checkout -q FETCH_HEAD && cd / && mv {W}.t {W}; }}\""
                   " < /dev/null || { r_=$?; [ $r_ = 255 ] && { echo 'coord: the host did not answer'; rc=255; exit 1; }; echo 'coord: the commit did not fetch (pushed?)'; rc=1; exit 1; }"]
             # (the job's mcc from this machine's install, zstd'd (~6 MB of 24), when the instance has not got it: a pod built it from
@@ -93,7 +97,7 @@ def write_runner(cfg, j, h):
                 unp = (f'rm -rf /root/mcc-{mrev}.t && mkdir -p /root/mcc-{mrev}.t && zstd -q -d | tar -C /root/mcc-{mrev}.t -xf - && '
                        f'rm -rf /root/mcc-{mrev} && mv /root/mcc-{mrev}.t/{os.path.basename(md)} /root/mcc-{mrev} && rm -rf /root/mcc-{mrev}.t && '
                        f'ln -sfn /root/mcc-{mrev}/mcc /root/mcc && echo {mrev} > /root/mcc.rev')
-                L += [f"if ! {R} {q(chk)} < /dev/null; then t_=$(date +%s); "
+                L += ["ph ship", f"if ! {R} {q(chk)} < /dev/null; then t_=$(date +%s); "
                       f"tar -C {q(os.path.dirname(md))} -chf - {q(os.path.basename(md))} | nice -n 19 zstd -q -T2 -12 | {R} {q(unp)} "
                       f"&& echo \"coord: mcc {mrev} shipped ($(( $(date +%s) - t_ )) s)\" || echo 'coord: mcc ship failed: setup builds it'; fi"]
             setup = repo.get("setup")
@@ -101,25 +105,32 @@ def write_runner(cfg, j, h):
                 # (.coord-ready holds the hash of the -v variables setup ran with: other ones - a new MCC - run it again; jobs
                 # 95/96 with -v MCC=a8bb7ae ran on the checkout an earlier MCC had set up, its mcc and binaries, 2026-12-11)
                 vh = vhash(s)
-                L += [f"{R} {q(f'cd {W} && {pre} [ \"$(cat .coord-ready 2>/dev/null)\" = {vh} ] || {{ rm -f .coord-ready; ( {setup} ) > {W}.setup.log 2>&1 && echo {vh} > .coord-ready; }} || {{ tail -20 {W}.setup.log; exit 1; }}')}"
+                L += ["ph setup", f"{R} {q(f'cd {W} && {pre} [ \"$(cat .coord-ready 2>/dev/null)\" = {vh} ] || {{ rm -f .coord-ready; ( {setup} ) > {W}.setup.log 2>&1 && echo {vh} > .coord-ready; }} || {{ tail -20 {W}.setup.log; exit 1; }}')}"
                       " < /dev/null || { r_=$?; [ $r_ = 255 ] && { echo 'coord: the host did not answer (setup)'; rc=255; exit 1; }; echo 'coord: setup failed'; rc=1; exit 1; }"]
         else: L += [f"{R} 'mkdir -p {W}' < /dev/null || {{ echo 'coord: the host did not answer'; rc=255; exit 1; }}"]
         # (a step that did not reach the host fails the job as the host's (255: requeued), not run on: a job whose files never
         # arrived ran nothing and was recorded done rc=0, 2026-12-13)
         for n in s.get("files", {}): L += [f"{R} 'cat > {W}/{os.path.basename(n)}' < {q(os.path.basename(n))} || {{ echo 'coord: {os.path.basename(n)} did not reach the host'; rc=255; exit 1; }}"]
         hpre, hpost = repo.get("pre"), repo.get("post")
-        if hpre: L += [f"{R} {q(f'cd {W} && {pre} {hpre}')} < /dev/null"]
+        if hpre: L += ["ph pre", f"{R} {q(f'cd {W} && {pre} {hpre}')} < /dev/null"]
         renv = "".join(f"export {k}={v}\n" for k, v in repo.get("env", {}).items() if k.replace("_", "").isalnum())
         cenv = f"export COORD_JOB={j['id']}; " + (vars_ + renv + envs).replace("\n", "; ")   # (the repo's env values are shell words: $VARS expand there)
+        # (cold compiles: the repo's cold_count - a command printing a count, e.g. its kernel cache's files - before and after
+        # the run; compiling on a rented GPU's clock is the waste the low-GPU alert sees, this says how much of it was that)
+        cc = repo.get("cold_count")
+        if cc: L += [f"c0_=$({R} {q(f'cd {W} && {cenv} {cc}')} < /dev/null 2>/dev/null | tail -1)"]
         L += ["rc=0"]   # (the job's command runs from here: its exit code is the job's)
         for k, a in enumerate(arms):
             if len(arms) > 1: L += [f"echo '=== arm {k}: {' '.join(a)[:200]}'"]
             cmd = " ".join(q(x) for x in a)
-            L += [f"{R} {q(f'cd {W} && {cenv} timeout {T} {cmd}')} < /dev/null || rc=$?"]
+            L += [f"ph run{k if len(arms) > 1 else ''}", f"{R} {q(f'cd {W} && {cenv} timeout {T} {cmd}')} < /dev/null || rc=$?"]
+        if cc: L += [f"c1_=$({R} {q(f'cd {W} && {cenv} {cc}')} < /dev/null 2>/dev/null | tail -1)",
+                     'case "$c0_$c1_" in *[!0-9]*|"") ;; *) ph "cold $((c1_ - c0_))" ;; esac']
+        L += ["ph fetch"]
         for f in s.get("fetch", []):
             L += [f"mkdir -p \"$(dirname {q(f)})\" && {R} {q(f'cat {W}/{f}')} < /dev/null > {q(f)} || echo 'coord: no {f}'"]
-        if hpost: L += [f"{R} {q(f'cd {W} && {pre} {hpost}')} < /dev/null"]
-    L += [f"echo \"$rc $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit"]
+        if hpost: L += ["ph post", f"{R} {q(f'cd {W} && {pre} {hpost}')} < /dev/null"]
+    L += ["ph end" if s.get("repo") or h["kind"] != "local" else "", f"echo \"$rc $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit"]
     open(os.path.join(jd, "run.sh"), "w").write("\n".join(x for x in L if x) + "\n")
     p = subprocess.Popen(["sh", os.path.join(jd, "run.sh")], start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -221,6 +232,9 @@ def finish(cfg, c, j, rc, t0, t1, state=None):
            "vars": s.get("vars"), "env": redact(s.get("env", {})), "host": j["host"], "gpu": info.get("gpu") or (h["type"] if h else None),
            "machine": info.get("machine"), "driver": info.get("driver"), "rc": rc, "wall": t1 - t0, "cost": cost,
            "outputs": outs}
+    ph, cold = phases(jd)
+    if ph: rec["phases"] = ph
+    if cold is not None: rec["cold"] = cold
     json.dump(rec, open(os.path.join(jd, "record.json"), "w"), indent=1)
     st = state or ("done" if rc == 0 else "failed")
     c.execute("UPDATE jobs SET state=?, rc=?, ended=?, cost=?, record=? WHERE id=?", (st, rc, t1, cost, json.dumps(rec), j["id"]))
@@ -234,7 +248,32 @@ def finish(cfg, c, j, rc, t0, t1, state=None):
             c.execute("UPDATE hosts SET info=? WHERE name=?", (json.dumps(hi), h["name"]))
     dd = os.path.join(cfg["state_dir"], "done", j["owner"]); os.makedirs(dd, exist_ok=True)
     open(os.path.join(dd, str(j["id"])), "w").write(f"{st} {rc} {jd}/out\n")
-    ev(c, f"{st} rc={rc} ${cost:.3f}", j["id"], j["host"])
+    ev(c, f"{st} rc={rc} ${cost:.3f}" + (f" ({phase_line(ph)})" if ph else ""), j["id"], j["host"])
+    # (many cold compiles on a rented GPU: the owner flagged, as for low GPU use - seed the job's cache, or compile first
+    # on a CPU host; [insight] cold_flag, default 200 kernels)
+    lim = cfg.get("insight", {}).get("cold_flag", 200)
+    if cold is not None and cold >= lim and h and h["kind"] == "vast":
+        ev(c, f"{cold} cold compiles on a rented GPU ({info.get('gpu') or h['type']}, ${cost:.3f})", j["id"], j["host"])
+        fd = os.path.join(cfg["state_dir"], "flags", j["owner"] or "unknown"); os.makedirs(fd, exist_ok=True)
+        fp = os.path.join(fd, f"{j['id']}.cold")
+        if not os.path.exists(fp):
+            open(fp, "w").write(f"{time.strftime('%Y-%m-%d %H:%M')} job {j['id']} on {j['host']}: {cold} cold compiles on a rented GPU "
+                                f"({phase_line(ph)}) - seed its kernel cache or compile on a CPU host first\n")
+
+def phases(jd):
+    """jobs/ID/phases: [[name, seconds], ...] in order (each phase to the next mark), and the cold compile count or None"""
+    try: ls = [l.split() for l in open(os.path.join(jd, "phases"))]
+    except OSError: return [], None
+    cold = None; marks = []
+    for p in ls:
+        if len(p) == 3 and p[0] == "cold" and p[1].lstrip("-").isdigit(): cold = int(p[1])
+        elif len(p) == 2 and p[1].isdigit(): marks.append((p[0], int(p[1])))
+    out = [[a[0], b[1] - a[1]] for a, b in zip(marks, marks[1:]) if a[0] != "end"]
+    return out, cold
+
+def phase_line(ph):
+    """[[name, s], ...] -> "start 3 s, checkout 2 s, setup 41 s, run 300 s" (phases of 0 s left out)"""
+    return ", ".join(f"{n} {s} s" for n, s in ph if s > 0)
 
 def reap(cfg, c, vs):
     for j in c.execute("SELECT * FROM jobs WHERE state IN ('running','cancelling')").fetchall():

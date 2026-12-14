@@ -27,6 +27,10 @@
   coord note AGENT TEXT               an agent's status line (the dashboard's agents panel)
   coord eff [--day YYYY-MM-DD | --days N] [--json]
                                       GPU efficiency: GPU-busy h / billed h per instance and job, where the rest went
+  coord prof [owner|gpu|job|phases] [--days=N]
+                                      $ by phase and owner, GPU or job; phases: the jobs' own timelines (checkout,
+                                      ship, setup, run, fetch) and cold compiles ([repos.R] cold_count)
+  coord flags                         the owners' flags: low GPU use, many cold compiles on a rented GPU
   coord cache has [--key] | get [--key] K [FILE|-] | put [--key K] [FILE|-] | flush
                                       microbuild's remote cache (MICROBUILD_REMOTE="coord cache"): a local layer and
                                       the site's private HF repo ([cache]); coordinator/cache.sh runs alone on an image
@@ -250,7 +254,7 @@ def main(a):
         os.execve("/bin/sh", ["sh", os.path.join(os.path.dirname(os.path.realpath(__file__)), "cache.sh")] + a[1:], env)
     if a[0] == "eff":
         from coordinator import eff; c = db(); eff.schema(c); return eff.cli(CFG, c, a[1:])
-    if a[0] == "prof":   # (coord prof [owner|gpu|job] [--days=N]: $ by phase and by owner, GPU or job)
+    if a[0] == "prof":   # (coord prof [owner|gpu|job|phases] [--days=N]: $ by phase and by owner, GPU or job; phases: the jobs' timelines)
         from coordinator import eff; c = db(); eff.schema(c); return eff.prof_cli(CFG, c, a[1:])
     if a[0] == "flags":   # (the low-GPU flags, by owner: state/flags/OWNER/JOB)
         fd = os.path.join(CFG["state_dir"], "flags")
