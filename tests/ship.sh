@@ -9,7 +9,10 @@ git init -q "$T/repo" && echo x > "$T/repo/f" && git -C "$T/repo" add f && git -
 SHA=$(git -C "$T/repo" rev-parse HEAD)
 mkdir -p "$T/root" "$T/st/vast/t" "$T/mccs/mcc-abc1234/cuda"
 printf '#!/bin/sh\necho fake mcc\n' > "$T/mccs/mcc-abc1234/mcc"; chmod +x "$T/mccs/mcc-abc1234/mcc"; echo abc1234 > "$T/mccs/mcc-abc1234/VERSION"
-printf '#!/bin/sh\nc=$(printf "%%s" "$*" | sed "s#/root/#%s/root/#g; s#/usr/VERSION#%s/none#g")\nexec env -u COORD_JOB sh -c "$c"\n' "$T" "$T" > "$T/st/vast/t/ssh"
+# (a second rev with linux-x64/ext, the image having its own: shipped without it, linked to the image's)
+mkdir -p "$T/mccs/mcc-def5678/linux-x64/ext" "$T/usr/linux-x64/ext"; cp "$T/mccs/mcc-abc1234/mcc" "$T/mccs/mcc-def5678/mcc"
+echo big > "$T/mccs/mcc-def5678/linux-x64/ext/lib.a"; echo image > "$T/usr/linux-x64/ext/lib.a"
+printf '#!/bin/sh\nc=$(printf "%%s" "$*" | sed "s#/root/#%s/root/#g; s#/usr/VERSION#%s/none#g; s#/usr/linux-x64#%s/usr/linux-x64#g")\nexec env -u COORD_JOB sh -c "$c"\n' "$T" "$T" "$T" > "$T/st/vast/t/ssh"
 cat > "$T/c.toml" <<EOF
 state_dir = "$T/st"
 [vast]
@@ -28,8 +31,8 @@ from coordinator import config, daemon
 cfg = config.load(); T = os.environ["TD"]
 daemon.preflight = lambda jd, R, gpu="": []; daemon.fresh = lambda jd, R: []
 h = {"name": "vast:t", "kind": "vast", "info": "{}", "type": "x"}
-def run(i):
-    s = {"kind": "perf", "where": "vast", "repo": "r", "sha": os.environ["SHA"], "vars": {"MCC": "abc1234"}, "cmd": ["cat", "got.txt"],
+def run(i, rev="abc1234"):
+    s = {"kind": "perf", "where": "vast", "repo": "r", "sha": os.environ["SHA"], "vars": {"MCC": rev}, "cmd": ["cat", "got.txt"],
          "maxtime": 60, "secrets": [], "env": {}, "fetch": [], "files": {}}
     daemon.write_runner(cfg, {"id": i, "spec": json.dumps(s), "owner": "me"}, h)
     for _ in range(300):
@@ -41,5 +44,9 @@ assert "coord: mcc abc1234 shipped" in l1 and "fake mcc" in l1 and "BUILT-MCC" n
 assert open(f"{T}/root/mcc.rev").read().strip() == "abc1234" and os.path.islink(f"{T}/root/mcc"), os.listdir(T + "/root")
 l2 = run(2)
 assert "shipped" not in l2 and "fake mcc" in l2, l2
+l3 = run(3, "def5678")
+assert "coord: mcc def5678 shipped" in l3 and "fake mcc" in l3, l3
+assert os.path.exists(f"{T}/st/ship/mcc-def5678.noext.tar.zst"), os.listdir(T + "/st/ship")
+assert open(f"{T}/root/mcc-def5678/linux-x64/ext/lib.a").read().strip() == "image"
 print("PASS")
 EOF

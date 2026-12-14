@@ -97,8 +97,19 @@ def write_runner(cfg, j, h):
                 unp = (f'rm -rf /root/mcc-{mrev}.t && mkdir -p /root/mcc-{mrev}.t && zstd -q -d | tar -C /root/mcc-{mrev}.t -xf - && '
                        f'rm -rf /root/mcc-{mrev} && mv /root/mcc-{mrev}.t/{os.path.basename(md)} /root/mcc-{mrev} && rm -rf /root/mcc-{mrev}.t && '
                        f'ln -sfn /root/mcc-{mrev}/mcc /root/mcc && echo {mrev} > /root/mcc.rev')
-                L += ["ph ship", f"if ! {R} {q(chk)} < /dev/null; then t_=$(date +%s); "
-                      f"tar -C {q(os.path.dirname(md))} -chf - {q(os.path.basename(md))} | nice -n 19 zstd -q -T2 -12 | {R} {q(unp)} "
+                # (the archive made once per rev and kept, at zstd -19: the ship is the transfer, ~130 KB/s from here - 5.5 MB took
+                # 42 s a job; and without linux-x64/ext where the image has it (/usr/linux-x64/ext, what podmcc.sh uses too):
+                # 2.95 MB. Linked to the image's after unpacking)
+                sd = os.path.join(cfg["state_dir"], "ship"); os.makedirs(sd, exist_ok=True)
+                A = os.path.join(sd, f"mcc-{mrev}"); bn = os.path.basename(md)
+                mk = (f"mk_() {{ [ -s \"$1\" ] || {{ tar -C {q(os.path.dirname(md))} -chf - $2 {q(bn)} | nice -n 19 zstd -q -T2 -19 --long=27 > \"$1.$$\" && mv \"$1.$$\" \"$1\"; }}; }}")
+                unpx = unp.replace("zstd -q -d |", "zstd -q -d --long=27 |").replace(
+                    f"mv /root/mcc-{mrev}.t/{bn} /root/mcc-{mrev} &&",
+                    f"mv /root/mcc-{mrev}.t/{bn} /root/mcc-{mrev} && {{ [ ! -d /root/mcc-{mrev}/linux-x64 ] || [ -e /root/mcc-{mrev}/linux-x64/ext ] || ln -s /usr/linux-x64/ext /root/mcc-{mrev}/linux-x64/ext; }} &&")
+                L += ["ph ship", f"if ! {R} {q(chk)} < /dev/null; then t_=$(date +%s); {mk}; "
+                      f"if {R} 'test -d /usr/linux-x64/ext' < /dev/null; then a_={q(A + '.noext.tar.zst')}; mk_ \"$a_\" --exclude={q(bn + '/linux-x64/ext')}; "
+                      f"else a_={q(A + '.tar.zst')}; mk_ \"$a_\" ''; fi; "
+                      f"{R} {q(unpx)} < \"$a_\" "
                       f"&& echo \"coord: mcc {mrev} shipped ($(( $(date +%s) - t_ )) s)\" || echo 'coord: mcc ship failed: setup builds it'; fi"]
             setup = repo.get("setup")
             if setup:
