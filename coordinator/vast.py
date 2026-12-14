@@ -5,6 +5,14 @@ import json, os, sys, time, urllib.request, urllib.error
 
 API = "https://console.vast.ai/api/v0/"
 
+def cold_s(cores):   # (a cold winding compile's seconds against the host's cores: a950's measurements, interpolated)
+    pts = [(4, 25.7), (12, 16.5), (32, 13.9)]
+    c = max(1.0, float(cores))
+    if c <= 4: return 25.7 * 4 / c if c < 4 else 25.7
+    for (a, ta), (b, tb) in zip(pts, pts[1:]):
+        if c <= b: return ta + (tb - ta) * (c - a) / (b - a)
+    return 13.9
+
 class Vast:
     def __init__(self, cfg):
         self.c = cfg["vast"]; self.cfg = cfg
@@ -69,6 +77,10 @@ class Vast:
         bt = self.boots(); bd = self.c.get("boot_default_s", 300); jh = max(float(hrs or 1), 0.1)
         for o in out:   # (the boot share of the job's hours, at the offer's rate)
             o["_boot_s"] = bt.get(o.get("machine_id"), bd); o["_score"] += o["_rate"] * o["_boot_s"] / 3600 / jh
+            # (and its CPUs: a cold compile is CPU-bound - winding 25.7 s at 4 workers, 16.5 at 12, 13.9 at 32 and flat past
+            # (a950, 2026-12-13) - charged as the compile seconds it adds against 32 cores, cold_compiles (3) a job)
+            o["_cpu_s"] = self.c.get("cold_compiles", 3) * max(0.0, cold_s(o.get("cpu_cores_effective") or 8) - cold_s(32))
+            o["_score"] += o["_rate"] * o["_cpu_s"] / 3600 / jh
         out.sort(key=lambda o: o["_score"])
         return out
 
