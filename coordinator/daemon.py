@@ -508,7 +508,10 @@ def scale(cfg, c, want, vs):
     if vs is not None:   # (ours on vast that the database does not know - a crash between rent and record: destroyed)
         known = {h["name"].split(":", 1)[1] for h in c.execute("SELECT name FROM hosts WHERE kind='vast'")}
         for n, (st, rate, i) in vs.items():
-            if n not in known and now - (i.get("start_date") or now) > 900:
+            age = now - (i.get("start_date") or now)
+            if "#" in n and age > 120:   # (superseded under its name: a stopped or preempted one, its name rented again)
+                DESTROY.append(n); ev(c, f"destroyed: superseded instance {n.split('#', 1)[1]} ({st}) of {n.split('#', 1)[0]}", host="vast:" + n.split("#", 1)[0])
+            elif "#" not in n and n not in known and age > 900:
                 DESTROY.append(n); ev(c, "destroyed: unknown to the database", host="vast:" + n)
     vh = c.execute("SELECT * FROM hosts WHERE kind='vast'").fetchall()
     renting = sum(1 for h in vh if h["state"] == "renting")

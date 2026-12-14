@@ -115,7 +115,13 @@ class Vast:
         return [i for i in out if all_labels or (i.get("label") or "").startswith(p)]
 
     def find(self, name):
-        return next((i for i in self.instances() if i.get("label") == self.c["label_prefix"] + name), None)
+        """NAME: the instance it was rented as (create.json's id) when listed, else the first with its label; NAME#ID: that id"""
+        ins = self.instances()
+        if "#" in name: return next((i for i in ins if str(i.get("id")) == name.split("#", 1)[1]), None)
+        try: cid = json.load(open(os.path.join(self.dir, name, "create.json"))).get("id")
+        except Exception: cid = None
+        return next((i for i in ins if cid is not None and i.get("id") == cid), None) or \
+            next((i for i in ins if i.get("label") == self.c["label_prefix"] + name), None)
 
     def sshline(self, i):
         p = (i.get("ports") or {}).get("22/tcp"); ip = (i.get("public_ipaddr") or "").strip()
@@ -141,7 +147,12 @@ class Vast:
             try: mine = json.load(open(os.path.join(d, "create.json"))).get("id") == i.get("id")
             except Exception: mine = False
             if s and mine and i.get("actual_status") == "running": open(os.path.join(d, "ssh"), "w").write(s + "\n")
-            out[n] = (self.state(i), i.get("dph_total") or 0, i)
+            # (an instance under a name since rented again - a preempted q1 stopped, a new q1 up - is listed as NAME#ID: the
+            # stray sweep destroys it by its id; under its name it hid behind the new one and billed its disk, 2026-12-14)
+            try: cid = json.load(open(os.path.join(d, "create.json"))).get("id")
+            except Exception: cid = None
+            if cid is not None and not mine: out[f"{n}#{i.get('id')}"] = (self.state(i), i.get("dph_total") or 0, i)
+            else: out[n] = (self.state(i), i.get("dph_total") or 0, i)
         return out
 
     def blacklist(self):
@@ -257,8 +268,9 @@ echo "$a|$v|$b"
 
     def destroy(self, name):
         i = self.find(name)
-        try: os.remove(os.path.join(self.dir, name, "ssh"))
-        except FileNotFoundError: pass
+        if "#" not in name:
+            try: os.remove(os.path.join(self.dir, name, "ssh"))
+            except FileNotFoundError: pass
         if i: self.call("DELETE", f"instances/{i['id']}/")
         return bool(i)
 
