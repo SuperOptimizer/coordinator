@@ -134,7 +134,11 @@ class Vast:
         if bid and pb and want.get("gpu") and set(want["gpu"]) <= pb: bid = False
         mine = {i.get("machine_id") for i in self.instances(all_labels=True)} | self.blacklist() | self.lacking(want.get("require") or [])
         tried = 0
-        for o in self.search(want, bid):
+        offers = self.search(want, bid)
+        if not offers and want.get("fallback"):   # (no default card offered - the 5060 Ti: the next cheapest class, said in the log)
+            offers = self.search(dict(want, gpu=want["fallback"]), bid)
+            if offers: print(f"vast: {name}: no {'/'.join(want.get('gpu') or [])} offer: from {'/'.join(want['fallback'])}", flush=True)
+        for o in offers:
             if o.get("machine_id") in mine: continue
             tried += 1
             if tried > 4: break

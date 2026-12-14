@@ -18,6 +18,8 @@
       -S SECRET    a configured secret put on the instance for the job (ssh stdin, mode 600, deleted after)
       --keep-warm MIN  keep its instance up to MIN (<= 15) minutes after it, for your next job (submit
                    again soon: it lands warm, no boot or setup). Without it an idle instance goes after [vast] idle_destroy
+      --why REASON  required with -g 5090 / PRO 6000: kept only for -M over 24 or timing (--target, or a REASON naming
+                   timing); else rewritten to the default card (RTX 5060 Ti up to 16 GB, [vast] mid_gpus up to 24)
       -A           every further `--` group is one arm of an A/B: arms run in turn on one host
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
   coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools | heal SLOT
@@ -73,7 +75,8 @@ def submit(a):
         if x == "--wait": wait = True; i += 1; continue
         if x == "-A": armed = True; i += 1; continue
         if x == "--target": spec["target"] = True; i += 1; continue
-        if x == "--resume": spec["resume"] = True; i += 1; continue   # (a lost or preempted instance: requeued, same CMD and spec)
+        if x == "--resume": spec["resume"] = True; i += 1; continue
+        if x == "--why": spec["why"] = a[i + 1]; i += 2; continue   # (why it names a costly GPU: -g 5090)   # (a lost or preempted instance: requeued, same CMD and spec)
         v = a[i + 1]
         k = {"-k": "kind", "-o": "owner", "-w": "where", "-t": "maxtime", "-s": "sha", "-d": "dedupe", "-r": "repo",
              "-n": "ngpu", "-M": "vram", "--mem": "vram", "-C": "cwd", "-R": "ram"}.get(x)
@@ -93,6 +96,19 @@ def submit(a):
         else: sys.exit(f"coord: unknown option {x}")
         i += 2
     if spec["arms"]: spec["cmd"] = spec["arms"][0]
+    # (5090s only for a stated need: over 24 GB in one card (-M), 5090 timing (--target, or --why naming timing). Without
+    # one, -g 5090 is rewritten to the default for its memory - the 5060 Ti up to 16 GB - and the submit says so. The user:
+    # "5090s are only for when we actually need them", 2026-12-13)
+    big = [g for g in spec.get("gpu") or [] if g in ("RTX 5090", "RTX PRO 6000")]
+    if big:
+        why = spec.get("why", "")
+        if not why: sys.exit(f"coord: -g {','.join(big)} needs --why REASON (over 24 GB in one card, or its timing); "
+                             f"without -g the job gets the cheapest card that fits its -M")
+        if not (float(spec.get("vram") or 0) > 24 or spec.get("target") or re.search(r"tim(e|ing)|bench|perf", why, re.I)):
+            rest = [g for g in spec["gpu"] if g not in big]
+            spec["gpu_asked"] = spec["gpu"]; spec["gpu"] = rest
+            print(f"coord: -g {','.join(big)} rewritten to {'/'.join(rest) or 'the default card for -M ' + format(float(spec.get('vram') or 0), 'g') + ' GB'}: "
+                  f"5090s are for over 24 GB in one card or 5090 timing (--why: {why!r})", file=sys.stderr)
     if not spec.get("cmd"): sys.exit("coord submit: no command (-- CMD...)")
     if spec["kind"] not in kinds(): sys.exit(f"coord: kind is one of {' '.join(kinds())}")
     local_ok = any(spec["kind"] in p.get("kinds", []) for p in CFG["local"].values())

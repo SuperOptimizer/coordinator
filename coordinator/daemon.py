@@ -125,7 +125,13 @@ def gpus(cfg, s):
     if s.get("gpu"): return list(s["gpu"])
     if s.get("target") and V.get("target_gpus"): return list(V["target_gpus"])
     if float(s.get("vram") or 0) <= V.get("cheap_gb", 16) and V.get("default_gpus"): return list(V["default_gpus"])
+    if float(s.get("vram") or 0) <= V.get("mid_gb", 24) and V.get("mid_gpus"): return list(V["mid_gpus"])
     return None
+
+def fallback(cfg, s):   # (the cards a default-GPU job may take when no default offer passes: [vast] fallback_gpus)
+    V = cfg["vast"]
+    if s.get("gpu") or s.get("target") or float(s.get("vram") or 0) > V.get("cheap_gb", 16): return None
+    return list(V.get("fallback_gpus") or []) or None
 
 def longjob(cfg, s):   # (over [vast] ondemand_over_s, or -t 0 - no limit - or --resume: on-demand)
     t = int(s.get("maxtime") if s.get("maxtime") is not None else 1800)
@@ -377,7 +383,7 @@ def scale(cfg, c, want, vs):
         kd = cfg["kinds"].get(s["kind"], {})
         # (on-demand for a long job: an outbid interruptible loses its hours - the 5090s were outbid within minutes, 2026-12-11)
         long_ = longjob(cfg, s)
-        want_ = {"ondemand": bool(s.get("ondemand")) or long_, "ram": s.get("ram"), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
+        want_ = {"ondemand": bool(s.get("ondemand")) or long_, "ram": s.get("ram"), "fallback": fallback(cfg, s), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
                  "require": s.get("require") or []}
         os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
         try: os.remove(os.path.join(cfg["state_dir"], "vast", name, "ssh"))
