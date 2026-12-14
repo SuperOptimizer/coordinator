@@ -22,6 +22,7 @@ $C wait "$Z" "$K" 2>/dev/null && fail=1
 $C status "$K" | grep -q cancelled || fail=1
 [ "$X" = "$Y" ] || fail=1
 $C logs "$B" | grep -q armB || fail=1
+$C wait -f "$A" 2>/dev/null | grep -q hello || { echo "wait -f did not stream the log"; fail=1; }
 grep -q out "$T/state/jobs/$A/out/o.txt" || fail=1
 grep -q '"o.txt"' "$T/state/jobs/$A/record.json" || fail=1
 [ -f "$T/state/done/t1/$A" ] || fail=1

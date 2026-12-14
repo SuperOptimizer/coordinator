@@ -23,7 +23,7 @@
                    spec and the job's events. Without -g the job gets the default card (5060 Ti up to 16 GB, mid_gpus up to 24)
       -A           every further `--` group is one arm of an A/B: arms run in turn on one host
       --json FILE|-   the spec as JSON (merged under the options)    --wait   wait and stream the log
-  coord ls [--all] [--mine] | status ID | wait ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools | heal SLOT
+  coord ls [--all] [--mine] | status ID | wait [-f] ID... | logs ID [-f] | fetch ID [DIR] | cancel ID | pools | heal SLOT
   coord note AGENT TEXT               an agent's status line (the dashboard's agents panel)
   coord eff [--day YYYY-MM-DD | --days N] [--json]
                                       GPU efficiency: GPU-busy h / billed h per instance and job, where the rest went
@@ -261,7 +261,7 @@ def main(a):
         for o in sorted(os.listdir(fd)) if os.path.isdir(fd) else []:
             for f in sorted(os.listdir(os.path.join(fd, o))): print(o, open(os.path.join(fd, o, f)).read().strip())
         return 0
-    f = {"submit": submit, "ls": ls, "status": status, "wait": lambda x: waitjobs([int(i) for i in x]), "logs": logs,
+    f = {"submit": submit, "ls": ls, "status": status, "wait": lambda x: waitjobs([int(i) for i in x if i != "-f"], logs="-f" in x), "logs": logs,   # (wait -f: the log streamed meanwhile, as run.sh asks)
          "fetch": fetch, "cancel": cancel, "pools": pools, "heal": heal, "note": note, "daemon": lambda x: daemon(CFG)}.get(a[0])
     if not f: print(__doc__); return 2
     return f(a[1:])
