@@ -33,7 +33,7 @@ class Vast:
     # ---- offers
     def search(self, want, bid=True, n=400):
         """want: {"gpu": [names], "ngpu": N, "vram": GB, "profile": NAME}. Offers passing the filters, by job cost."""
-        f = self.c["filters"]; d = self.c["disk_gb"]
+        f = self.c["filters"]; d = float(want.get("disk") or self.c["disk_gb"])   # (--disk GB, else [vast] disk_gb)
         q = {"rentable": {"eq": True}, "rented": {"eq": False}, "num_gpus": {"eq": int(want.get("ngpu") or 1)},
              "reliability2": {"gte": f["reliability"]},
              "inet_down_cost": {"lte": f["net_usd_per_tb"] / 1000}, "inet_up_cost": {"lte": f["net_usd_per_tb"] / 1000},
@@ -162,7 +162,7 @@ class Vast:
             if tried > 4: break
             ok, msg = self.spend(o["_rate"], purpose, name)
             if not ok: raise RuntimeError(msg)
-            body = {"client_id": "me", "image": self.c["image"], "disk": self.c["disk_gb"], "label": self.c["label_prefix"] + name,
+            body = {"client_id": "me", "image": self.c["image"], "disk": float(want.get("disk") or self.c["disk_gb"]), "label": self.c["label_prefix"] + name,
                     "runtype": "args", "env": {"PUBLIC_KEY": pk, "-p 22:22": "1"}}
             if bid: body["price"] = o["_price"]
             r = self.call("PUT", f"asks/{o['id']}/", body)
@@ -172,7 +172,8 @@ class Vast:
             info = {"id": r["new_contract"], "offer": o["id"], "rate": o["_rate"], "bid": bid, "t": int(time.time()),
                     "gpu": o.get("gpu_name"), "num_gpus": o.get("num_gpus"), "gpu_ram": o.get("gpu_ram"),
                     "pcie_bw": o.get("pcie_bw"), "gpu_lanes": o.get("gpu_lanes"), "machine": o.get("machine_id"),
-                    "driver": o.get("driver_version"), "inet_down": o.get("inet_down"), "inet_up": o.get("inet_up")}
+                    "driver": o.get("driver_version"), "inet_down": o.get("inet_down"), "inet_up": o.get("inet_up"),
+                    "disk": float(want.get("disk") or self.c["disk_gb"])}
             json.dump(info, open(os.path.join(d, "create.json"), "w"))
             print(f"vast: {name} = instance {info['id']}: {o.get('gpu_name')} x{o.get('num_gpus')} ${o['_rate']:.3f}/h", file=sys.stderr)
             t_up = time.time()

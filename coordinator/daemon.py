@@ -148,6 +148,7 @@ def fits(cfg, s, h):
     if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
     if float(s.get("vram") or 0) * 1024 > float(info.get("gpu_ram") or 1e9): return False
     if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
+    if float(s.get("disk") or 0) > float(info.get("disk") or 1e9): return False   # (--disk: an instance with less is not its)
     if (s.get("ondemand") or longjob(cfg, s)) and info.get("bid"):
         return False   # (preempted once, or a long job: on-demand instances only)
     return True
@@ -405,7 +406,7 @@ def scale(cfg, c, want, vs):
         kd = cfg["kinds"].get(s["kind"], {})
         # (on-demand for a long job: an outbid interruptible loses its hours - the 5090s were outbid within minutes, 2026-12-11)
         long_ = longjob(cfg, s)
-        want_ = {"ondemand": bool(s.get("ondemand")) or long_, "ram": s.get("ram"), "fallback": fallback(cfg, s), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
+        want_ = {"ondemand": bool(s.get("ondemand")) or long_, "ram": s.get("ram"), "fallback": fallback(cfg, s), "disk": s.get("disk"), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
                  "require": s.get("require") or []}
         os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
         try: os.remove(os.path.join(cfg["state_dir"], "vast", name, "ssh"))
