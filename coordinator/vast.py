@@ -129,6 +129,9 @@ class Vast:
         d = os.path.join(self.dir, name); os.makedirs(d, exist_ok=True)
         pk = open(os.path.expanduser(self.c["ssh_key"]) + ".pub").read().strip()
         bid = self.c["interruptible"] and not want.get("ondemand")
+        # (every GPU it takes paused interruptible ([vast] paused_bid_gpus): on-demand - jobs 128/129 (-g 5090) found no offer for 46 h)
+        pb = set(self.c.get("paused_bid_gpus") or [])
+        if bid and pb and want.get("gpu") and set(want["gpu"]) <= pb: bid = False
         mine = {i.get("machine_id") for i in self.instances(all_labels=True)} | self.blacklist() | self.lacking(want.get("require") or [])
         tried = 0
         for o in self.search(want, bid):
