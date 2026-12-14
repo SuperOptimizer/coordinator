@@ -183,8 +183,15 @@ class Vast:
         if not offers and want.get("fallback"):   # (no default card offered - the 5060 Ti: the next cheapest class, said in the log)
             offers = self.search(dict(want, gpu=want["fallback"]), bid)
             if offers: print(f"vast: {name}: no {'/'.join(want.get('gpu') or [])} offer: from {'/'.join(want['fallback'])}", flush=True)
+        # (a per-GPU price ceiling - [vast] price_ceiling_x (2) times the cheapest offer of that GPU this search could take:
+        # a 5060 Ti rented at $0.535/h against $0.11 offers, no record of why, 2026-12-14) and a line in vast/rents.log a rent
+        ok_ = [o for o in offers if o.get("machine_id") not in mine]
+        low = {}
+        for o in ok_: low[o.get("gpu_name")] = min(low.get(o.get("gpu_name"), 1e9), o["_rate"])
+        cx = float(self.c.get("price_ceiling_x", 2.0)); skipped = len(offers) - len(ok_); over = 0
         for o in offers:
             if o.get("machine_id") in mine: continue
+            if o["_rate"] > cx * low.get(o.get("gpu_name"), o["_rate"]): over += 1; continue
             tried += 1
             if tried > 4: break
             ok, msg = self.spend(o["_rate"], purpose, name)
@@ -203,6 +210,14 @@ class Vast:
                     "disk": float(want.get("disk") or self.c["disk_gb"])}
             json.dump(info, open(os.path.join(d, "create.json"), "w"))
             print(f"vast: {name} = instance {info['id']}: {o.get('gpu_name')} x{o.get('num_gpus')} ${o['_rate']:.3f}/h", file=sys.stderr)
+            try:
+                with open(os.path.join(self.dir, "rents.log"), "a") as lf:
+                    lf.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {name} {purpose} offer {o['id']} machine {o.get('machine_id')} "
+                             f"{o.get('gpu_name')} x{o.get('num_gpus')} ${o['_rate']:.3f}/h {'bid' if bid else 'on-demand'} "
+                             f"score {o.get('_score', 0):.4f} try {tried}; cheapest {o.get('gpu_name')} ${low.get(o.get('gpu_name'), 0):.3f}/h; "
+                             f"{len(offers)} offers, {skipped} on our or banned machines, {over} over {cx:g}x; cpus {o.get('cpu_cores_effective')} "
+                             f"boot {o.get('_boot_s', 0):.0f} s\n")
+            except OSError: pass
             t_up = time.time()
             if self.wait_ssh(name, info["id"], self.c["deploy_wait"]):
                 self.boot(o.get("machine_id"), time.time() - t_up)
