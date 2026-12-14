@@ -12,7 +12,7 @@
       -g, --gpu GPU,...  acceptable GPU names ("RTX 5090", or "5090"). Without it: the site's cheap default GPUs
                  ([vast] default_gpus) while -M fits cheap_gb, else any that fits   -n N   GPUs (one box)
     -M, --mem GB min VRAM per GPU  -R GB  min host RAM (default: [vast.filters] ram_gb; jobs over 1 h rent on-demand)          --target   timing that decides a setup: the site's target_gpus
-      -t SECS      max run time (default 1800)        -d KEY   dedupe key     -a ID   after job ID (repeatable)
+      -t SECS      max run time (default 1800; 0: none)  --resume  requeued (same CMD, env, GPUs) whenever its instance is lost        -d KEY   dedupe key     -a ID   after job ID (repeatable)
       -f FILE      a small file (<= 64 KB) shipped into the checkout         -F PATH  a file to fetch back (repeatable)
       -T TAG       a host capability the job needs (repeatable): prof (GPU counters open), bar1-large, drv-NNN
       -S SECRET    a configured secret put on the instance for the job (ssh stdin, mode 600, deleted after)
@@ -73,6 +73,7 @@ def submit(a):
         if x == "--wait": wait = True; i += 1; continue
         if x == "-A": armed = True; i += 1; continue
         if x == "--target": spec["target"] = True; i += 1; continue
+        if x == "--resume": spec["resume"] = True; i += 1; continue   # (a lost or preempted instance: requeued, same CMD and spec)
         v = a[i + 1]
         k = {"-k": "kind", "-o": "owner", "-w": "where", "-t": "maxtime", "-s": "sha", "-d": "dedupe", "-r": "repo",
              "-n": "ngpu", "-M": "vram", "--mem": "vram", "-C": "cwd", "-R": "ram"}.get(x)

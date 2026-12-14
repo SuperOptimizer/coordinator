@@ -127,6 +127,10 @@ def gpus(cfg, s):
     if float(s.get("vram") or 0) <= V.get("cheap_gb", 16) and V.get("default_gpus"): return list(V["default_gpus"])
     return None
 
+def longjob(cfg, s):   # (over [vast] ondemand_over_s, or -t 0 - no limit - or --resume: on-demand)
+    t = int(s.get("maxtime") if s.get("maxtime") is not None else 1800)
+    return t == 0 or bool(s.get("resume")) or t > cfg["vast"].get("ondemand_over_s", 3600)
+
 def fits(cfg, s, h):
     if h["state"] != "idle": return False
     if s["where"] == "local":
@@ -138,7 +142,7 @@ def fits(cfg, s, h):
     if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
     if float(s.get("vram") or 0) * 1024 > float(info.get("gpu_ram") or 1e9): return False
     if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
-    if (s.get("ondemand") or int(s.get("maxtime") or 1800) > cfg["vast"].get("ondemand_over_s", 3600)) and info.get("bid"):
+    if (s.get("ondemand") or longjob(cfg, s)) and info.get("bid"):
         return False   # (preempted once, or a long job: on-demand instances only)
     return True
 
@@ -189,13 +193,16 @@ def reap(cfg, c, vs):
                 continue   # (decided on vast's view, up to 90 s on: an outbid instance stopped drops ssh before vast's 30 s
                 # poll shows it - jobs 76, 105, 115 on interruptible 5090s were taken as ssh failures: their machines
                 # banned, re-rented interruptible, 2026-12-11. A stopped one is lost (below: preempted -> on-demand))
-            if rc == 255 and h and h["kind"] == "vast" and j["state"] == "running" and j["tries"] < 2:
+            res = bool(json.loads(j["spec"]).get("resume")) and j["tries"] < cfg["vast"].get("max_resumes", 50)
+            if rc == 255 and h and h["kind"] == "vast" and j["state"] == "running" and (j["tries"] < 2 or res):
                 # (ssh's own failure - the instance refused or dropped the connection: the host's fault, not the job's;
                 # requeued, the host taken as lost and destroyed)
                 os.remove(ef)
                 hi = json.loads(h["info"] or "{}"); hi.update(lost="ssh", lost_t=time.time(), lost_job=j["id"])
                 c.execute("UPDATE jobs SET state='queued', host=NULL, tries=tries+1, created=created-86400 WHERE id=?", (j["id"],))
                 c.execute("UPDATE hosts SET state='lost', job=NULL, preempts=preempts+1, info=? WHERE name=?", (json.dumps(hi), h["name"]))
+                # (--resume: requeued as often as it is lost, same spec - env, GPUs, CMD - up to [vast] max_resumes (50); its CMD
+                # resumes from its own checkpoint)
                 ev(c, f"LOST mid-job: ssh failed (job {j['id']})", j["id"], h["name"]); continue
             if rc == UNHEALTHY and h and j["state"] == "running":
                 try: why = [l for l in open(os.path.join(jobdir(cfg, j["id"]), "preflight")).read().splitlines() if "refused" in l][-1]
@@ -219,7 +226,7 @@ def reap(cfg, c, vs):
                 ev(c, "host preempted: requeued for an on-demand instance", j["id"], j["host"])
                 try: os.remove(os.path.join(jobdir(cfg, j["id"]), "exit"))
                 except FileNotFoundError: pass
-            elif j["tries"] < 2 and j["state"] == "running":
+            elif (j["tries"] < 2 or (json.loads(j["spec"]).get("resume") and j["tries"] < cfg["vast"].get("max_resumes", 50))) and j["state"] == "running":
                 c.execute("UPDATE jobs SET state='queued', host=NULL, tries=tries+1, created=created-86400 WHERE id=?", (j["id"],))
                 ev(c, "host lost: requeued" if lost else "runner lost: requeued", j["id"], j["host"])
             else: finish(cfg, c, j, -1, j["started"] or time.time(), time.time(), "cancelled" if j["state"] == "cancelling" else "failed")
@@ -369,7 +376,7 @@ def scale(cfg, c, want, vs):
         name = f"q{k}"
         kd = cfg["kinds"].get(s["kind"], {})
         # (on-demand for a long job: an outbid interruptible loses its hours - the 5090s were outbid within minutes, 2026-12-11)
-        long_ = int(s.get("maxtime") or 1800) > V.get("ondemand_over_s", 3600)
+        long_ = longjob(cfg, s)
         want_ = {"ondemand": bool(s.get("ondemand")) or long_, "ram": s.get("ram"), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "profile": kd.get("profile"),
                  "require": s.get("require") or []}
         os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
