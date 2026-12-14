@@ -647,8 +647,24 @@ def _loop(cfg, c):
     from coordinator import runs as _r; from coordinator.vast import Vast; lastfeed = 0; busy = 0
     print(f"coord daemon {os.getpid()}: state {cfg['state_dir']}, config {cfg['_path']}", flush=True)
     V = None; last = 0; cflush = None; lastcf = 0
+    try: cmt = os.path.getmtime(cfg["_path"])
+    except OSError: cmt = 0
     while True:
         try:
+            # (the [vast] and [kinds] tables re-read when the config file changes - pool size, caps, GPU lists - so an
+            # edit takes without a restart; the rest needs one. A file that does not parse keeps the old values. 2026-12-14:
+            # max_instances 4 -> 8 sat unread for 20 min with 6 jobs queued)
+            try: m = os.path.getmtime(cfg["_path"])
+            except OSError: m = cmt
+            if m != cmt:
+                cmt = m
+                try:
+                    from coordinator import config as _cm; nc = _cm.load()
+                    for k in ("vast", "kinds"):
+                        cfg[k].clear(); cfg[k].update(nc[k])
+                    print(f"coord: config re-read: [vast] max_instances {cfg['vast'].get('max_instances')}, max_renting "
+                          f"{cfg['vast'].get('max_renting')}, caps {cfg['vast'].get('caps')}", flush=True)
+                except Exception as e: print(f"coord: config re-read failed, old values kept: {e}", flush=True)
             while True:   # (the runners' and renters' exits: no zombies)
                 try:
                     if os.waitpid(-1, os.WNOHANG)[0] == 0: break
