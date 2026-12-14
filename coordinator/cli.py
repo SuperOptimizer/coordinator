@@ -251,6 +251,13 @@ def main(a):
         os.execve("/bin/sh", ["sh", os.path.join(os.path.dirname(os.path.realpath(__file__)), "cache.sh")] + a[1:], env)
     if a[0] == "eff":
         from coordinator import eff; c = db(); eff.schema(c); return eff.cli(CFG, c, a[1:])
+    if a[0] == "prof":   # (coord prof [owner|gpu|job] [--days=N]: $ by phase and by owner, GPU or job)
+        from coordinator import eff; c = db(); eff.schema(c); return eff.prof_cli(CFG, c, a[1:])
+    if a[0] == "flags":   # (the low-GPU flags, by owner: state/flags/OWNER/JOB)
+        fd = os.path.join(CFG["state_dir"], "flags")
+        for o in sorted(os.listdir(fd)) if os.path.isdir(fd) else []:
+            for f in sorted(os.listdir(os.path.join(fd, o))): print(o, open(os.path.join(fd, o, f)).read().strip())
+        return 0
     f = {"submit": submit, "ls": ls, "status": status, "wait": lambda x: waitjobs([int(i) for i in x]), "logs": logs,
          "fetch": fetch, "cancel": cancel, "pools": pools, "heal": heal, "note": note, "daemon": lambda x: daemon(CFG)}.get(a[0])
     if not f: print(__doc__); return 2

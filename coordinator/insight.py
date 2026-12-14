@@ -318,6 +318,9 @@ def effview(cfg):
         try:
             with W: eff.fetch_charges(cfg, db(cfg["state_dir"], write=True))
         except Exception as e: print(f"coord web: charges: {e}", flush=True)
+    try:
+        with W: eff.daily_note(cfg, db(cfg["state_dir"], write=True))   # (yesterday's efficiency: the "infra-eff" note, once a day)
+    except Exception as e: print(f"coord web: daily note: {e}", flush=True)
     C["eff"] = eff.view(cfg, db(cfg["state_dir"]))
 
 def poller(cfg, cache):
@@ -443,10 +446,19 @@ def alerts(cfg, st):
             A.append(["bad", f"vast instance {i['label']} is running unclaimed ({o.get('what', '?')}) at ${i['rate'] or 0:.3f}/h"])
         if i["status"] not in ("running", "loading", None):
             A.append(["bad", f"vast instance {i['label']} is {i['status']} (still billing its disk) ${i['rate'] or 0:.3f}/h"])
-    try:   # (a rented GPU under 20% for 10 min: paid for, not used)
+    try:   # (a rented GPU under 30% for 10 min: paid for, not used - the alert names the job and its owner, and the owner is flagged)
         from coordinator import eff
-        for r in eff.low_util(db(cfg["state_dir"]), T.get("lowgpu_min", 10), T.get("lowgpu_pct", 20), now):
-            A.append(["warn", f"vast instance {r['inst']}: GPU under {T.get('lowgpu_pct', 20)}% for {T.get('lowgpu_min', 10)} min (mean {r['av']:.0f}%) at ${r['rate'] or 0:.3f}/h"])
+        c_ = db(cfg["state_dir"]); pre = cfg["vast"].get("label_prefix", "cq-")
+        for r in eff.low_util(c_, T.get("lowgpu_min", 10), T.get("lowgpu_pct", 30), now):
+            j = c_.execute("SELECT j.id, j.owner FROM jobs j JOIN hosts h ON h.job = j.id WHERE h.name = ?", ("vast:" + r["inst"][len(pre):],)).fetchone()
+            who = f" - job {j['id']} ({j['owner']})" if j else " - no job"
+            A.append(["warn", f"vast instance {r['inst']}: GPU under {T.get('lowgpu_pct', 30)}% for {T.get('lowgpu_min', 10)} min (mean {r['av']:.0f}%) at ${r['rate'] or 0:.3f}/h{who}"])
+            if j:   # (the owner's flag: state/flags/OWNER/JOB, once a job; `coord flags` lists them)
+                fd = os.path.join(cfg["state_dir"], "flags", j["owner"] or "unknown"); os.makedirs(fd, exist_ok=True)
+                fp = os.path.join(fd, str(j["id"]))
+                if not os.path.exists(fp):
+                    open(fp, "w").write(f"{time.strftime('%Y-%m-%d %H:%M')} job {j['id']} on {r['inst']}: GPU mean {r['av']:.0f}% over {T.get('lowgpu_min', 10)} min "
+                                        f"at ${r['rate'] or 0:.3f}/h - compiling on the GPU, or a host-bound step\n")
     except Exception: pass
     m = st.get("money") or {}
     if m.get("caps"):

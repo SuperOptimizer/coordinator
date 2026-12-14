@@ -256,6 +256,47 @@ def low_util(c, mins=10, below=20, now=None):
         if r["n"] >= max(3, mins * 0.6) and r["mx"] < below: out.append(dict(r))
     return out
 
+def prof(cfg, c, t0, t1, now, by="owner"):
+    """$ by phase, and by owner / gpu / job: where the billed money went (coord prof)"""
+    import collections, json as J
+    A = account(cfg, c, t0, t1, now); T = A["total"]; tot = sum(T["ph"].values()) or 1
+    out = {"total": T, "phase": {k: {"h": v / 3600, "share": v / tot, "usd": T["cost"] * v / tot} for k, v in T["ph"].items()}, "rows": []}
+    meta = {r["id"]: r for r in c.execute("SELECT id, owner, kind, spec FROM jobs")}
+    g = collections.defaultdict(lambda: {"usd": 0.0, "waste": 0.0, "busy_h": 0.0, "h": 0.0, "n": 0})
+    for j in A["jobs"]:
+        jid = j.get("job"); jid = int(str(jid).lstrip("#").split()[0]) if str(jid).lstrip("#").split()[0].isdigit() else None
+        m = meta.get(jid); inst = A["inst"].get(j["inst"], {})
+        k = (m["owner"] if m else "?") if by == "owner" else (inst.get("gpu") or J.loads(m["spec"]).get("ran_gpu") if m else "?") if by == "gpu" else str(jid or j.get("job"))
+        r = g[k or "?"]; r["usd"] += j.get("cost", 0); r["waste"] += j.get("waste", 0); r["busy_h"] += j.get("busy", 0) / 3600
+        r["h"] += (j.get("s", 0) or 0) / 3600 if isinstance(j.get("s"), (int, float)) else 0; r["n"] += 1
+    out["rows"] = sorted(({"key": k, **v} for k, v in g.items()), key=lambda r: -r["usd"])
+    return out
+
+def prof_cli(cfg, c, a):
+    by = "owner"; days = 1; now = time.time()
+    for x in a:
+        if x in ("owner", "gpu", "job"): by = x
+        elif x.startswith("--days="): days = float(x.split("=", 1)[1])
+    P = prof(cfg, c, now - days * 86400, now, now, by)
+    T = P["total"]
+    print(f"{days:g} d: ${T['cost']:.2f} on {T['billed']/3600:.1f} billed instance-h, {100*T['eff']:.1f}% GPU-busy, ${T['waste']:.2f} not on a busy GPU")
+    print("by phase: " + ", ".join(f"{k} {100*v['share']:.0f}% ${v['usd']:.2f}" for k, v in sorted(P["phase"].items(), key=lambda kv: -kv[1]["share"])))
+    print(f"{'by ' + by:16} {'$':>8} {'waste $':>8} {'busy h':>7} {'jobs':>5}")
+    for r in P["rows"][:30]: print(f"{str(r['key'])[:16]:16} {r['usd']:8.2f} {r['waste']:8.2f} {r['busy_h']:7.2f} {r['n']:5d}")
+    return 0
+
+def daily_note(cfg, c, now=None):
+    """yesterday's efficiency as the dashboard note "infra-eff", once a day"""
+    now = now or time.time(); d0 = day_start(now) - 86400
+    key = time.strftime("%Y-%m-%d", time.localtime(d0))
+    if c.execute("SELECT 1 FROM notes WHERE agent='infra-eff' AND text LIKE ?", (key + "%",)).fetchone(): return
+    T = account(cfg, c, d0, d0 + 86400, now)["total"]
+    if not T["billed"]: return
+    ph = T["ph"]; tot = sum(ph.values()) or 1
+    txt = (f"{key}: {100*T['eff']:.1f}% GPU-busy ({T['busy']/3600:.2f} of {T['billed']/3600:.2f} billed h), ${T['cost']:.2f} spent, "
+           f"${T['waste']:.2f} not on a busy GPU; " + ", ".join(f"{k} {100*v/tot:.0f}%" for k, v in sorted(ph.items(), key=lambda kv: -kv[1])[:4]))
+    c.execute("INSERT OR REPLACE INTO notes VALUES(?,?,?)", ("infra-eff", now, txt))
+
 def view(cfg, c, now=None):
     """the dashboard's section: today, the instances' phases, the worst jobs, the trend"""
     now = now or time.time(); a = account(cfg, c, day_start(now), now, now)
