@@ -577,9 +577,16 @@ def health(cfg, c):
             out = open(r[1]).read(); HEALTH.pop(n)
             ref = [l[len("preflight: refused: "):] for l in out.splitlines() if l.startswith("preflight: refused: ")]
             xid = {l.split()[2]: int(l.split()[3]) for l in out.splitlines() if l.startswith("xid GPU ") and len(l.split()) == 4}
-            H[n] = {"t": time.time(), "gpu": p["gpu"], "ok": not ref, "why": ref[0] if ref else "", "xid": xid}
+            clear = 0 if ref else H.get(n, {}).get("clear", 0) + 1
+            H[n] = {"t": time.time(), "gpu": p["gpu"], "ok": not ref, "why": ref[0] if ref else "", "xid": xid, "clear": clear}
             h = c.execute("SELECT * FROM hosts WHERE name=?", (n,)).fetchone()
             if ref and h and h["state"] == "idle": unhealthy(cfg, c, h, ref[0])
+            # (a slot refused for a process held in D state - passing by nature - is handed out again after two clear
+            # preflights in a row; an Xid or a hung-task report still waits for `coord heal`)
+            hw = json.loads(h["info"] or "{}").get("health", "") if h else ""
+            if h and h["state"] == "unhealthy" and clear >= 2 and "in D state" in hw:
+                c.execute("UPDATE hosts SET state='idle' WHERE name=? AND state='unhealthy'", (n,))
+                ev(c, f"healed: two clear preflights (was: {hw[:120]})", host=n)
         elif r and time.time() - r[2] > 120:
             try: os.killpg(r[0].pid, 9)
             except ProcessLookupError: pass

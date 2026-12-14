@@ -35,7 +35,11 @@ done
 n=$(echo "$recent" | grep -c "blocked for more than")
 [ "$n" -eq 0 ] || refuse "$n hung-task reports in the last $((W / 60)) min: $(echo "$recent" | grep "blocked for more than" | tail -1 | cut -c1-160)"
 # (D state for a moment is ordinary - disk I/O, a context torn down at exit: only one held over 10 s counts. Sampled 6 times)
-dn() { for p in $(ps -eo pid=,stat= | awk '$2 ~ /^D/ { print $1 }'); do ls -l /proc/$p/fd 2>/dev/null | grep -q /dev/nvidia && echo $p; done; }
+# (a wait on a network filesystem is not the GPU's: a FUSE/NAS read - wchan request_wait_answer - or NFS/RPC held a reader
+# of a NAS scroll in D for 10 s with its GPU open, and both of a machine's slots went unhealthy, 2026-12-14)
+dn() { for p in $(ps -eo pid=,stat= | awk '$2 ~ /^D/ { print $1 }'); do
+    case $(cat /proc/$p/wchan 2>/dev/null) in request_wait_answer|fuse_*|nfs_*|nfs4_*|rpc_*|__rpc_*|cifs_*|smb2_*) continue ;; esac
+    ls -l /proc/$p/fd 2>/dev/null | grep -q /dev/nvidia && echo $p; done; }
 d=$(dn)
 for i in 1 2 3 4 5; do [ -n "$d" ] || break; sleep 2; n=$(dn); d=$(for p in $d; do echo "$n" | grep -qx "$p" && echo $p; done); done
 for p in $d; do refuse "pid $p held in D state over 10 s with an NVIDIA device open: $(ps -o args= -p $p | cut -c1-120)"; done
