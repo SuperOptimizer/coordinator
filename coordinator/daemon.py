@@ -373,9 +373,15 @@ def place(cfg, c):
     qd = [j for j in qd if all(a in done for a in json.loads(j["spec"]).get("after", []))]
     qd.sort(key=lambda j: (K.get(j["kind"], {}).get("prio", 9), run.get(j["owner"], 0), j["created"]))
     waiting = {j["kind"] for j in qd}
+    # (an instance rented for a job still queued is that job's: 221, requeued, took the 5090 rented for 237, and 237 rented
+    # another - two instances rented for nothing, idle until released, 2026-12-14)
+    queued = {j["id"] for j in qd}
+    def mine(h, jid):
+        rj = json.loads(h["info"] or "{}").get("job")
+        return h["kind"] != "vast" or rj in (None, jid) or rj not in queued
     for j in qd:
         s = json.loads(j["spec"])
-        hosts = [h for h in c.execute("SELECT * FROM hosts").fetchall() if fits(cfg, s, h)
+        hosts = [h for h in c.execute("SELECT * FROM hosts").fetchall() if fits(cfg, s, h) and mine(h, j["id"])
                  and json.loads(h["info"] or "{}").get("for") in (None, s["kind"], *([] if json.loads(h["info"] or "{}").get("for") in waiting else [json.loads(h["info"] or "{}").get("for")]))]
         # (an instance rented for a kind serves that kind while it has jobs waiting; others only when it has none)
         if s["where"] == "local":   # (the slot's kinds in priority order: a slot goes first to the kind listed first)
