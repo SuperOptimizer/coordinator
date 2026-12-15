@@ -125,6 +125,20 @@ def write_runner(cfg, j, h):
                         f"&& echo \"coord: mcc {mrev} shipped ($(( $(date +%s) - t_ )) s)\" || echo 'coord: mcc ship failed: setup builds it'") if local else ""
                 body = (fromrel + (f"if true; then {ship}; fi; " if rel else f"{ship}; ")) if local else fromrel
                 L += ["ph ship", f"if ! {R} {q(chk)} < /dev/null; then t_=$(date +%s); {body}fi"]
+            # (the pinned submodule (nwc_dir, e.g. mega's third_party/nwc) checked against the commit's pin before setup and
+            # after it, and the two shas logged: a submodule not at its pin - an earlier or interrupted fetch in a reused
+            # instance's checkout - fetched again and rebuilt (.coord-ready dropped); still not at its pin after setup: refused.
+            # aab4, 2026-12-14: train results on reused instances were suspected of a stale nwc - the log now says which ran)
+            sub = (repo.get("nwc_dir") or "").strip("/")
+            if sub:
+                su = repo.get("nwc_url") or cfg["repos"].get("nwc", {}).get("url", "")
+                fix = (f'p_=$(git rev-parse HEAD:{sub}) && h_=$(git -C {sub} rev-parse HEAD 2>/dev/null); '
+                       f'if [ "$h_" != "$p_" ]; then [ -e {sub}/Makefile ] && echo "coord: {sub} at $h_, its pin $p_: fetched again"; '
+                       f'rm -rf {sub} .coord-ready && git init -q {sub} && git -C {sub} fetch -q --depth 1 {su} $p_ && git -C {sub} checkout -q FETCH_HEAD; fi')
+                chk = (f'p_=$(git rev-parse HEAD:{sub}) && h_=$(git -C {sub} rev-parse HEAD 2>/dev/null); '
+                       f'echo "coord: repo $(git rev-parse HEAD), {sub} $h_ (pin $p_)"; [ "$h_" = "$p_" ] || {{ echo "coord: {sub} is not at its pin: refused"; exit 1; }}')
+                L += ["ph pin", f"{R} {q(f'cd {W} && {{ {fix}; }} && {chk}')} < /dev/null || {{ r_=$?; [ $r_ = 255 ] && {{ echo 'coord: the host did not answer (pin)'; rc=255; exit 1; }}; rc=1; exit 1; }}"]
+            else: L += [f"{R} {q(f'cd {W} && echo "coord: repo $(git rev-parse HEAD)"')} < /dev/null || true"]
             setup = repo.get("setup")
             if setup:
                 # (.coord-ready holds the hash of the -v variables setup ran with: other ones - a new MCC - run it again; jobs
@@ -132,6 +146,7 @@ def write_runner(cfg, j, h):
                 vh = vhash(s)
                 L += ["ph setup", f"{R} {q(f'cd {W} && {pre} [ \"$(cat .coord-ready 2>/dev/null)\" = {vh} ] || {{ rm -f .coord-ready; ( {setup} ) > {W}.setup.log 2>&1 && echo {vh} > .coord-ready; }} || {{ tail -20 {W}.setup.log; exit 1; }}')}"
                       " < /dev/null || { r_=$?; [ $r_ = 255 ] && { echo 'coord: the host did not answer (setup)'; rc=255; exit 1; }; echo 'coord: setup failed'; rc=1; exit 1; }"]
+                if sub: L += [f"{R} {q(f'cd {W} && {chk}')} < /dev/null || {{ rc=1; exit 1; }}"]
         else: L += [f"{R} 'mkdir -p {W}' < /dev/null || {{ echo 'coord: the host did not answer'; rc=255; exit 1; }}"]
         # (a step that did not reach the host fails the job as the host's (255: requeued), not run on: a job whose files never
         # arrived ran nothing and was recorded done rc=0, 2026-12-13)
