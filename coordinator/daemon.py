@@ -604,10 +604,11 @@ def health(cfg, c):
             H[n] = {"t": time.time(), "gpu": p["gpu"], "ok": not ref, "why": ref[0] if ref else "", "xid": xid, "clear": clear}
             h = c.execute("SELECT * FROM hosts WHERE name=?", (n,)).fetchone()
             if ref and h and h["state"] == "idle": unhealthy(cfg, c, h, ref[0])
-            # (a slot refused for a process held in D state - passing by nature - is handed out again after two clear
-            # preflights in a row; an Xid or a hung-task report still waits for `coord heal`)
+            # (a slot refused for a process held in D state, or for hung-task reports by processes holding no NVIDIA device -
+            # passing, and not the GPU's - is handed out again after two clear preflights in a row; an Xid, or a hung task
+            # with an NVIDIA device open, still waits for `coord heal`)
             hw = json.loads(h["info"] or "{}").get("health", "") if h else ""
-            if h and h["state"] == "unhealthy" and clear >= 2 and "in D state" in hw:
+            if h and h["state"] == "unhealthy" and clear >= 2 and ("in D state" in hw or "holding no NVIDIA device" in hw):
                 c.execute("UPDATE hosts SET state='idle' WHERE name=? AND state='unhealthy'", (n,))
                 ev(c, f"healed: two clear preflights (was: {hw[:120]})", host=n)
         elif r and time.time() - r[2] > 120:
@@ -616,7 +617,7 @@ def health(cfg, c):
             HEALTH.pop(n); H[n] = {"t": time.time(), "gpu": p["gpu"], "ok": False, "why": "preflight hung over 120 s", "xid": {}}
             h = c.execute("SELECT * FROM hosts WHERE name=?", (n,)).fetchone()
             if h and h["state"] == "idle": unhealthy(cfg, c, h, "preflight hung over 120 s")
-        elif not r and time.time() - H.get(n, {}).get("t", 0) > 60:
+        elif not r and time.time() - H.get(n, {}).get("t", 0) > cfg.get("health_every", 60):
             f = os.path.join(d, n)
             HEALTH[n] = (subprocess.Popen(["sh", PREFLIGHT, str(p["gpu"])], stdout=open(f, "w"), stderr=subprocess.STDOUT,
                                           stdin=subprocess.DEVNULL, start_new_session=True), f, time.time())

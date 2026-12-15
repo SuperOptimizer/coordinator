@@ -33,7 +33,16 @@ for g in $gpus; do
     [ "$n" -eq 0 ] || refuse "$n NVRM Xid lines for GPU $g ($short) in the last $((W / 60)) min: $(echo "$recent" | grep -i "NVRM: Xid (PCI:[0-9a-f]*:$short" | tail -1 | cut -c1-160)"
 done
 n=$(echo "$recent" | grep -c "blocked for more than")
-[ "$n" -eq 0 ] || refuse "$n hung-task reports in the last $((W / 60)) min: $(echo "$recent" | grep "blocked for more than" | tail -1 | cut -c1-160)"
+if [ "$n" -gt 0 ]; then
+    # (a hung task that holds an NVIDIA device open is the GPU's: the slot waits for `coord heal`. One that holds none - or is
+    # gone - is the machine's (a full disk's btrfs stall hung the dashboard's thread and both slots stayed unhealthy for 8 h,
+    # 2026-12-15): said so, and the daemon hands the slot out again after two clear preflights, as for a D-state refusal)
+    g=; for p in $(echo "$recent" | sed -n 's/.*:\([0-9][0-9]*\) blocked for more than.*/\1/p' | sort -u); do
+        ls -l /proc/$p/fd 2>/dev/null | grep -q /dev/nvidia && g="$g $p"; done
+    last=$(echo "$recent" | grep "blocked for more than" | tail -1 | cut -c1-160)
+    [ -n "$g" ] && refuse "$n hung-task reports in the last $((W / 60)) min, pid(s)$g with an NVIDIA device open: $last"
+    refuse "$n hung-task reports in the last $((W / 60)) min, by processes holding no NVIDIA device: $last"
+fi
 # (D state for a moment is ordinary - disk I/O, a context torn down at exit: only one held over 10 s counts. Sampled 6 times)
 # (a wait on a network filesystem is not the GPU's: a FUSE/NAS read - wchan request_wait_answer - or NFS/RPC held a reader
 # of a NAS scroll in D for 10 s with its GPU open, and both of a machine's slots went unhealthy, 2026-12-14)
