@@ -12,7 +12,11 @@ def db(D=None, timeout=60, shared=False):
     c = sqlite3.connect(os.path.join(D, "q.db"), timeout=timeout, isolation_level=None, check_same_thread=not shared)
     c.row_factory = sqlite3.Row
     for t in range(50):   # (the WAL switch and the schema: a busy error does not wait for the timeout - retried)
-        try: _schema(c); return c
+        # (synchronous NORMAL: in WAL a commit no longer fsyncs - only a checkpoint does; never corrupt, a power loss may
+        # lose the last commits. On the desk's btrfs /data a FULL commit's fsync took 0.29 s median, 1.7 s at worst, and
+        # held q.db's write lock through it: submits timed out for 10 min, a submit seen in D (btrfs_sync_log) holding the
+        # lock in 55 of 122 busy probes, 2026-12-15. NORMAL: under 1 ms)
+        try: _schema(c); c.execute("PRAGMA synchronous=NORMAL"); return c
         except sqlite3.OperationalError:
             if t == 49: raise
             time.sleep(0.2)
