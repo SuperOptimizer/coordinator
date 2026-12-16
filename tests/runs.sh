@@ -2,6 +2,7 @@
 # tests/runs.sh: experiment tracking - a JSON-lines feed ingested by the daemon (start, 1200 steps, ckpt, probe, end),
 # CLI metrics, compression into chunks, best by harness and by smoothed loss, diff.
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'kill "$DP" 2>/dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/feeds"

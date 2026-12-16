@@ -2,6 +2,7 @@
 # tests/resume.sh: a --resume job whose instance is lost is requeued with its spec (env, GPUs, CMD) whatever its tries; a
 # plain one fails after 2; -t 0 and --resume count as long (on-demand only)
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 printf 'state_dir = "%s/st"\n[vast]\nenabled = true\nlabel_prefix = "cq-"\n' "$T" > "$T/c.toml"

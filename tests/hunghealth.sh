@@ -3,6 +3,7 @@
 # slot unhealthy, and once the log is clear it is handed out again by itself after two clear preflights - no `coord heal`.
 # Fakes nvidia-smi and dmesg on PATH: no GPU needed.
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'kill "$DP" 2>/dev/null; rm -rf "$T"' EXIT
 mkdir "$T/bin"

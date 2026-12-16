@@ -2,6 +2,7 @@
 # tests/gate.sh: the gate end to end on local CPU slots: a bare repository as origin; a passing branch and a failing one
 # gated together (the batch fails, is split, the good one lands), then a conflicting one.
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'kill "$DP" 2>/dev/null; rm -rf "$T"' EXIT
 G="git -c user.name=t -c user.email=t@users.noreply.github.com"

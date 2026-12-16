@@ -2,6 +2,7 @@
 # tests/fallback.sh: a default-card job (-M 16, no -g) fits what the renter may rent for it - a 5060 Ti (16311 MiB counts as
 # 16 GB) or a fallback card - and a job twice rented for and never served is held, its owner flagged (job 179, 2026-12-13)
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 printf 'state_dir = "%s/st"\n[vast]\nenabled = true\nlabel_prefix = "cq-"\ndefault_gpus = ["RTX 5060 Ti"]\nfallback_gpus = ["RTX PRO 4000"]\nidle_destroy = 180\n' "$T" > "$T/c.toml"

@@ -1,6 +1,7 @@
 #!/bin/sh
 # tests/run.sh: the secret scan over the tree, and an end-to-end run on two local CPU slots (no GPU, no cloud).
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 python3 "$R/tools/secretscan.py" --all || { echo "FAIL secretscan"; exit 1; }
 T=$(mktemp -d); trap 'kill "$DP" 2>/dev/null; rm -rf "$T"' EXIT

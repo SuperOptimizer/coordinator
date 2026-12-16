@@ -2,6 +2,7 @@
 # tests/lock.sh: the dashboard's connections never hold q.db's write lock past a statement (a SELECT one thread left
 # half-read on a shared connection kept another thread's write uncommitted, and the daemon locked out, 2026-12-11)
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 PYTHONPATH=$R COORD_STATE=$T python3 - "$T" <<'EOF' || { echo "FAIL: lock"; exit 1; }

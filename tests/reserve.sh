@@ -2,6 +2,7 @@
 # tests/reserve.sh: an instance rented for a job still queued is that job's - another queued job that fits waits for its
 # own (221, requeued, took the 5090 rented for 237, and 237 rented another: two instances for nothing, 2026-12-14)
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 printf 'state_dir = "%s/st"\n[vast]\nenabled = true\nlabel_prefix = "cq-"\n' "$T" > "$T/c.toml"

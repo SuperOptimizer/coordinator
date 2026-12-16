@@ -4,6 +4,7 @@
 # empty local layer) reads what the first put; a blob goes up once; records are committed with the blobs before them,
 # one commit a build; a corrupt blob is refused; the token is sent as a header and is not on any command line.
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); WP=; trap '[ -n "$WP" ] && kill "$WP" 2>/dev/null; rm -rf "$T"' EXIT
 C="sh $R/coordinator/cache.sh"

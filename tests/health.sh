@@ -2,6 +2,7 @@
 # tests/health.sh: a local GPU slot whose preflight refuses (a fake kernel log with a fresh Xid for it) goes unhealthy, its
 # job waits; `coord heal` with the log clear runs it. Fakes nvidia-smi and dmesg on PATH: no GPU needed.
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'kill "$DP" 2>/dev/null; rm -rf "$T"' EXIT
 mkdir "$T/bin"

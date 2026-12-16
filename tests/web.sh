@@ -2,6 +2,7 @@
 # tests/web.sh: the dashboard serves /api/state with the wider view (alerts, host, spend, gates, prize, typed panels), and
 # nothing secret leaks from a panel's output.
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'kill "$WP" 2>/dev/null; rm -rf "$T"' EXIT
 P=$((20000 + $$ % 20000))

@@ -2,6 +2,7 @@
 # tests/neverran.sh: a job whose host never answers (ssh refused: 255) is not recorded as run - its exit file says 255 (the
 # host's fault: reap requeues it), never 0 (job 169 was "done rc=0" with nothing run, 2026-12-13)
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/st/vast/t"; printf '#!/bin/sh\necho "ssh: connect to host x port 1: Connection refused" >&2\nexit 255\n' > "$T/st/vast/t/ssh"

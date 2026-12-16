@@ -18,7 +18,8 @@ def write_runner(cfg, j, h):
     envs = "".join(f"export {k}={q(v)}\n" for k, v in s.get("env", {}).items() if k.replace("_", "").isalnum())
     arms = s.get("arms") or [s["cmd"]]
     T = int(s["maxtime"])
-    L = [f"# coordinator job {j['id']} on {h['name']}", "set -u", f"export COORD_JOB={j['id']}", "t0=$(date +%s)",
+    global SITE; SITE = site_of(cfg)
+    L = [f"# coordinator job {j['id']} on {h['name']}", "set -u", f"export COORD_JOB={j['id']} COORD_SITE={SITE}", "t0=$(date +%s)",
          f"exec > {q(jd)}/log 2>&1 < /dev/null",
          # (the exit file is written only by the job's current runner, jobs/ID/owner its pid: a runner of an earlier attempt -
          # its host lost, the job requeued, the runner TERMed - wrote "0" from its trap after the requeue, and the next
@@ -87,7 +88,7 @@ def write_runner(cfg, j, h):
             if sc.get("format") == "bearer-header":
                 L += [f"{{ printf 'Authorization: Bearer '; cat {q(f)}; echo; }} | {R} \"{put}\" || exit 1"]
             else: L += [f"{R} \"{put}\" < {q(f)} || exit 1"]
-        pre = f"export COORD_JOB={j['id']}; " + vars_.replace("\n", "; ")
+        pre = f"export COORD_JOB={j['id']} COORD_SITE={SITE}; " + vars_.replace("\n", "; ")
         if s.get("repo"):
             L += ["ph checkout", f"{R} \"mkdir -p {os.path.dirname(W)} && [ -d {W}/.git ] || {{ rm -rf {W}.t && git init -q {W}.t && cd {W}.t && "
                   f"git fetch -q --depth 1 {repo['url']} {s['sha']} && git checkout -q FETCH_HEAD && cd / && mv {W}.t {W}; }}\""
@@ -159,7 +160,7 @@ def write_runner(cfg, j, h):
         hpre, hpost = repo.get("pre"), repo.get("post")
         if hpre: L += ["ph pre", f"{R} {q(f'cd {W} && {pre} {hpre}')} < /dev/null"]
         renv = "".join(f"export {k}={v}\n" for k, v in repo.get("env", {}).items() if k.replace("_", "").isalnum())
-        cenv = f"export COORD_JOB={j['id']}; " + (vars_ + renv + envs).replace("\n", "; ")   # (the repo's env values are shell words: $VARS expand there)
+        cenv = f"export COORD_JOB={j['id']} COORD_SITE={SITE}; " + (vars_ + renv + envs).replace("\n", "; ")   # (the repo's env values are shell words: $VARS expand there)
         # (cold compiles: the repo's cold_count - a command printing a count, e.g. its kernel cache's files - before and after
         # the run; compiling on a rented GPU's clock is the waste the low-GPU alert sees, this says how much of it was that)
         cc = repo.get("cold_count")
@@ -190,9 +191,19 @@ UNHEALTHY = 197   # (a runner's exit code: the host's preflight refused it; the 
 # (every command a job runs on an instance carries COORD_JOB=ID in its environment: its processes are found by it - a
 # cancelled job's training kept running on q5 after the runner was killed, the next job found the GPU full and its secret
 # deleted by the first one's cleanup, 2026-12-13)
-def kill_jobs(only=None):   # (a remote shell line: kill the processes of job ONLY, or of every coordinator job)
+# (and COORD_SITE: this site's token, from its state directory. A kill takes only processes carrying this site's token -
+# job ONLY's, or every job's of this site - never any COORD_JOB= process: a test's fake instance, the desk itself, killed
+# five live jobs' runners there with kill -9, 2026-12-15)
+SITE = ""
+def site_of(cfg):
+    import hashlib
+    return hashlib.sha1(os.path.realpath(cfg["state_dir"]).encode()).hexdigest()[:12]
+
+def kill_jobs(only=None):   # (a remote shell line: kill the processes of job ONLY, or of every job of this site)
+    assert SITE, "kill_jobs before the site is known"
     m = f'grep -qx COORD_JOB={only}' if only else 'grep -q ^COORD_JOB='
-    return f'for p in /proc/[0-9]*; do {{ tr "\\0" "\\n" < $p/environ; }} 2>/dev/null | {m} && kill -9 ${{p#/proc/}} 2>/dev/null; done; true'
+    return (f'for p in /proc/[0-9]*; do e_=$( {{ tr "\\0" "\\n" < $p/environ; }} 2>/dev/null); '
+            f'printf "%s\\n" "$e_" | grep -qx COORD_SITE={SITE} && printf "%s\\n" "$e_" | {m} && kill -9 ${{p#/proc/}} 2>/dev/null; done; true')
 
 def fresh(jd, R):
     """the runner's lines, before a job on an instance: any earlier job's processes there killed, then the GPUs' memory

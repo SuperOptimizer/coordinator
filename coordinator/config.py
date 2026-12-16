@@ -52,5 +52,9 @@ def load():
     if os.path.exists(p):
         with open(p, "rb") as f: _merge(c, tomllib.load(f))
     c["state_dir"] = os.path.expanduser(os.environ.get("COORD_STATE", c["state_dir"]))
+    if os.environ.get("COORD_TEST") == "1":   # (tests/lib.sh: a test's state is a throwaway one, never a live site's)
+        import tempfile
+        sd, tmp = os.path.realpath(c["state_dir"]), os.path.realpath(tempfile.gettempdir())
+        if not sd.startswith(tmp + os.sep): raise SystemExit(f"coord test: refused: state dir {sd} is not under {tmp}")
     c["_path"] = p
     return c

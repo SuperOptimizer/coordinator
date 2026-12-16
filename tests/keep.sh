@@ -2,6 +2,7 @@
 # tests/keep.sh: an idle instance past the idle limit is destroyed, unless its last job asked --keep-warm or a queued job
 # that fits it waits on its dependencies (daemon.keep; scale's destroys are queued in DESTROY, no vast call made)
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cat > "$T/c.toml" <<EOF

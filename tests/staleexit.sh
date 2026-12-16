@@ -3,6 +3,7 @@
 # attempt's: its trap wrote "0" after the requeue, and the next attempt was taken as done rc=0 five seconds after it was
 # placed, its result lost (job 599, 2026-12-15). A fake instance: its ssh runs the command here.
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'pkill -f "coordtest-stale-$$" 2>/dev/null; rm -rf "$T"' EXIT
 cat > "$T/c.toml" <<EOF

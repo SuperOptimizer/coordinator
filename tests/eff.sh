@@ -1,6 +1,7 @@
 #!/bin/sh
 # tests/eff.sh: GPU efficiency accounting - samples + coordinator jobs + a gate's time.log/podusage, known answers
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/intgate-abc12345-1-1"

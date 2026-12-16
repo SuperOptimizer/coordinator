@@ -2,6 +2,7 @@
 # tests/setup.sh: a repo's setup runs again when a job's -v variables differ from those the checkout was set up with
 # (jobs 95/96 with -v MCC=a8bb7ae ran on a checkout an earlier MCC had set up, 2026-12-11), and not when they match
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'kill "$DP" 2>/dev/null; rm -rf "$T"' EXIT
 git init -q "$T/repo" && echo x > "$T/repo/f" && git -C "$T/repo" add f && git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm x

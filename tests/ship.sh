@@ -3,6 +3,7 @@
 # instance has not got it, and its setup then finds /root/mcc.rev = MCC (a fake instance: its ssh runs here, /root in the
 # test's directory); a second job with the same MCC ships nothing
 set -u
+. "$(dirname "$0")/lib.sh"
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 git init -q "$T/repo" && echo x > "$T/repo/f" && git -C "$T/repo" add f && git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm x
