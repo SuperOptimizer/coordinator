@@ -20,12 +20,17 @@ def write_runner(cfg, j, h):
     T = int(s["maxtime"])
     L = [f"# coordinator job {j['id']} on {h['name']}", "set -u", f"export COORD_JOB={j['id']}", "t0=$(date +%s)",
          f"exec > {q(jd)}/log 2>&1 < /dev/null",
+         # (the exit file is written only by the job's current runner, jobs/ID/owner its pid: a runner of an earlier attempt -
+         # its host lost, the job requeued, the runner TERMed - wrote "0" from its trap after the requeue, and the next
+         # attempt was taken as done rc=0 five seconds after it was placed, its result lost: job 599, 2026-12-15)
+         f"echo $$ > {q(jd)}/owner",
+         f"wx() {{ [ \"$(cat {q(jd)}/owner 2>/dev/null)\" = $$ ] || return 0; echo \"$1 $t0 $(date +%s)\" > {q(jd)}/exit.t.$$ && mv {q(jd)}/exit.t.$$ {q(jd)}/exit; }}",
          # (the job's phase timeline, jobs/ID/phases "NAME EPOCH" a line: where its wall went - checkout, setup, run, fetch -
          # in its record, `coord status` and `coord prof job`; "cold N" the cold compiles its run made, where the repo says how)
          f"ph() {{ echo \"$1 $(date +%s)\" >> {q(jd)}/phases; }}", f": > {q(jd)}/phases", "ph start",   # (a requeued run's own)
          # (any way out writes the exit file: an early exit - a fetch or a setup failing - left none, and the job was
          # taken for a lost runner and placed on the same host again)
-         f"trap '[ -f {q(jd)}/exit ] || {{ echo \"${{rc:-1}} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; }}' EXIT"]
+         f"trap '[ -f {q(jd)}/exit ] || {{ wx ${{rc:-1}}; }}' EXIT"]
     if h["kind"] == "local":   # (a slot's share of a machine others use: [local.X] nice and cpu_quota ("400%"); a systemd
         # scope where there is one - systemd-run --scope execs in place, so the recorded pid stays the runner's)
         p = cfg["local"][h["name"]]
@@ -73,7 +78,7 @@ def write_runner(cfg, j, h):
               # (however the runner ends - done, failed, cancelled (SIGTERM): the job's processes there killed, its secrets gone)
               # (a function, not a trap's quoted text - its quoting nested in the trap's broke the script; and the exit file the
               # first trap wrote: a second EXIT trap replaces the first)
-              (f"down() {{ {R} {q(down if R != 'sh -c' else unsec)} < /dev/null; [ -f {q(jd)}/exit ] || {{ echo \"${{rc:-1}} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; }}; }}\n"
+              (f"down() {{ {R} {q(down if R != 'sh -c' else unsec)} < /dev/null; [ -f {q(jd)}/exit ] || {{ wx ${{rc:-1}}; }}; }}\n"
                "trap 'down; exit $rc' EXIT INT TERM") if (down if R != "sh -c" else unsec) else "",
               f"echo \"coord: job {j['id']} on {h['name']}\""] + (preflight(jd, R) + fresh(jd, R) if h["kind"] == "vast" else [])
         for n in s.get("secrets", []):   # (over ssh's stdin into a 600 file: never a command line, env or API body)
@@ -170,8 +175,11 @@ def write_runner(cfg, j, h):
         for f in s.get("fetch", []):
             L += [f"mkdir -p \"$(dirname {q(f)})\" && {R} {q(f'cat {W}/{f}')} < /dev/null > {q(f)} || echo 'coord: no {f}'"]
         if hpost: L += ["ph post", f"{R} {q(f'cd {W} && {pre} {hpost}')} < /dev/null"]
-    L += ["ph end" if s.get("repo") or h["kind"] != "local" else "", f"echo \"$rc $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit"]
+    L += ["ph end" if s.get("repo") or h["kind"] != "local" else "", f"wx $rc"]
     open(os.path.join(jd, "run.sh"), "w").write("\n".join(x for x in L if x) + "\n")
+    for f in ("exit", "owner"):   # (an earlier attempt's: not this one's result; and its runner no longer the owner)
+        try: os.remove(os.path.join(jd, f))
+        except FileNotFoundError: pass
     p = subprocess.Popen(["sh", os.path.join(jd, "run.sh")], start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return p.pid
@@ -192,7 +200,7 @@ def fresh(jd, R):
     w = ('i=0; while :; do u=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1); '
          '[ "${u:-0}" -lt 1024 ] && break; i=$((i+1)); [ $i -ge 45 ] && { echo "preflight: refused: the GPU still holds ${u} MiB after earlier jobs were killed"; exit 3; }; sleep 2; done')
     return [f"{R} {q(kill_jobs() + '; ' + w)} < /dev/null >> {q(jd)}/preflight 2>&1; if [ $? = 3 ]; then tail -1 {q(jd)}/preflight; "
-            f"echo \"{UNHEALTHY} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; exit 0; fi"]
+            f"wx {UNHEALTHY}; exit 0; fi"]
 
 def preflight(jd, R, gpu=""):
     """the runner's lines that run preflight.sh on the host (R: how to run a command there) before the job: refused, the
@@ -200,7 +208,7 @@ def preflight(jd, R, gpu=""):
     # (to a file there first: an image's sh may have no -s - mbox's has none)
     run = f"{R} {q(f'cat > /tmp/coord-preflight.sh && sh /tmp/coord-preflight.sh {gpu}')} < {q(PREFLIGHT)}" if R != "sh -c" else f"sh {q(PREFLIGHT)} {gpu}"
     return [f"{run} > {q(jd)}/preflight 2>&1; if [ $? = 3 ]; then cat {q(jd)}/preflight; "
-            f"echo \"{UNHEALTHY} $t0 $(date +%s)\" > {q(jd)}/exit.t && mv {q(jd)}/exit.t {q(jd)}/exit; exit 0; fi"]
+            f"wx {UNHEALTHY}; exit 0; fi"]
 
 def unhealthy(cfg, c, h, why):
     """a host whose preflight refused: a local slot is handed nothing until `coord heal` (or a reboot); an instance is
