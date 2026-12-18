@@ -19,4 +19,6 @@ machines, money and run feeds.
 
 This repository is public. Run `git config core.hooksPath hooks`: the hooks scan every commit for secrets and site
 specifics (`tools/secretscan.py`; put your site's own patterns in the gitignored `.secret-patterns`). `tests/run.sh`
-runs the scan over the whole tree, plus an end-to-end test on local CPU slots.
+runs the scan over the whole tree, plus an end-to-end test on local CPU slots. `microbuild test :all` (BUILD; github.com/SuperOptimizer/microbuild)
+runs every tests/*.sh in parallel, each cached by the tree's content: an unchanged tree reruns none. Not on a machine
+where a site's daemon runs (tests/lib.sh refuses).
