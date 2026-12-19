@@ -57,6 +57,39 @@ from coordinator.common import db, ev, pstart, alive, redact
 def me(): return os.environ.get("COORD_OWNER") or os.environ.get("USER", "?")
 def kinds(): return CFG["kinds"]
 
+# (each GPU's memory, GB, by vast's name or the start of it: "RTX PRO 6000" covers "RTX PRO 6000 WS")
+GB = {"RTX 5060 Ti": 16, "RTX 5070 Ti": 16, "RTX 5080": 16, "RTX 5090": 32, "RTX PRO 4000": 24, "RTX PRO 6000": 96, "B200": 180,
+      "H100 SXM": 80, "H200": 141}
+
+def gb_of(n):
+    return next((v for k, v in GB.items() if n == k or n.startswith(k + " ")), None)
+
+def gpu_expand(spec):
+    """-g's names as vast spells them, matched exactly by the renter: a [web] market entry's name its GPUs ("PRO 6000": the
+    four RTX PRO 6000 names, and the entry's ngpu), a name that is part of configured ones those ones; one no configured
+    name knows is refused (jobs 996 and 1001: -g "PRO 6000" matched no offer, "no offer passes the filters", 2 h). "=NAME":
+    NAME as it is (a vast name nothing here lists)."""
+    V = CFG.get("vast") or {}; mk = (CFG.get("web") or {}).get("market") or []
+    known = set()
+    for k in ("default_gpus", "fallback_gpus", "mid_gpus", "target_gpus", "gpu_names", "all_gpus", "paused_gpus", "paused_bid_gpus"):
+        known |= set(V.get(k) or [])
+    for m in mk: known |= set(m.get("gpu") or [])
+    out = []
+    for n in spec.get("gpu") or []:
+        if n.startswith("="): out.append(n[1:]); continue
+        e = next((m for m in mk if m.get("name", "").lower() == n.lower()), None)
+        if e and e.get("gpu"):
+            out += list(e["gpu"])
+            if int(e.get("ngpu") or 1) > 1 and int(spec.get("ngpu") or 1) == 1: spec["ngpu"] = int(e["ngpu"])
+            continue
+        if n in known: out.append(n); continue
+        part = sorted(k for k in known if n.lower() in k.lower()) or ([n] if n in GB else [])
+        if not part: sys.exit(f"coord: -g {n}: no configured GPU is named so - vast matches names exactly ({', '.join(sorted(known | set(GB)))}; "
+                              f"market: {', '.join(m.get('name', '') for m in mk)}; -g ={n} to ask vast for it as it is)")
+        out += part
+    spec["gpu"] = list(dict.fromkeys(out))
+    if spec["gpu"]: print(f"coord: -g: {', '.join(spec['gpu'])}" + (f" x{spec['ngpu']}" if int(spec.get("ngpu") or 1) > 1 else ""), file=sys.stderr)
+
 # ------------------------------------------------------------------ CLI
 def submit(a):
     spec = {"kind": "perf", "owner": me(), "where": "any", "maxtime": 1800, "gpu": [], "ngpu": 1, "vram": 0,
@@ -101,10 +134,11 @@ def submit(a):
         else: sys.exit(f"coord: unknown option {x}")
         i += 2
     if spec["arms"]: spec["cmd"] = spec["arms"][0]
+    gpu_expand(spec)
     # (5090s only for a stated need: over 24 GB in one card (-M), 5090 timing (--target, or --why naming timing). Without
     # one, -g 5090 is rewritten to the default for its memory - the 5060 Ti up to 16 GB - and the submit says so. The user:
     # "5090s are only for when we actually need them", 2026-12-13)
-    big = [g for g in spec.get("gpu") or [] if g in ("RTX 5090", "RTX PRO 6000")]
+    big = [g for g in spec.get("gpu") or [] if g == "RTX 5090" or g.startswith("RTX PRO 6000")]
     if big:
         why = spec.get("why", "")
         if not why: sys.exit(f"coord: -g {','.join(big)} needs --why REASON (over 24 GB in one card, or its timing); "
@@ -122,10 +156,9 @@ def submit(a):
     elif spec["where"] == "vast":
         if not CFG["vast"]["enabled"]: sys.exit("coord: vast is not enabled in the config")
         # (-M is each GPU's memory: more than any GPU named has can never be rented - job 110 waited on -g 5090 -n 4 -M 64)
-        GB = {"RTX 5060 Ti": 16, "RTX 5070 Ti": 16, "RTX 5080": 16, "RTX 5090": 32, "RTX PRO 4000": 24, "RTX PRO 6000": 96, "B200": 180, "H100 SXM": 80, "H200": 141}
         g = spec.get("gpu") or []
-        if g and all(x in GB for x in g) and float(spec.get("vram") or 0) > max(GB[x] for x in g):
-            sys.exit(f"coord: -M {spec['vram']:g} GB is per GPU; {', '.join(g)} has at most {max(GB[x] for x in g)} GB"
+        if g and all(gb_of(x) for x in g) and float(spec.get("vram") or 0) > max(gb_of(x) for x in g):
+            sys.exit(f"coord: -M {spec['vram']:g} GB is per GPU; {', '.join(g)} has at most {max(gb_of(x) for x in g)} GB"
                      + (f" (for {spec['vram']:g} GB over {spec['ngpu']} GPUs: -M {spec['vram'] / spec['ngpu']:g})" if int(spec.get("ngpu") or 1) > 1 else ""))
         if spec.get("repo") and spec["repo"] not in CFG["repos"]: sys.exit(f"coord: repo {spec['repo']} is not configured")
         if spec.get("repo") and not spec.get("sha"): sys.exit("coord: a repo job needs -s SHA")
