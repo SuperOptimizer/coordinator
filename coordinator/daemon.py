@@ -4,6 +4,7 @@ across owners, then age; a host that has the job's build first, then the cheapes
 their recorded runner pid and its start time, and their exit files."""
 import hashlib, json, os, re, shlex, sqlite3, subprocess, sys, time
 from coordinator.common import db, ev, pstart, alive, redact
+from coordinator.vast import ram_need
 
 def jobdir(cfg, jid): return os.path.join(cfg["state_dir"], "jobs", str(jid))
 
@@ -280,6 +281,12 @@ def fits(cfg, s, h):
     if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
     if float(s.get("disk") or 0) > float(info.get("disk") or 1e9): return False   # (--disk: an instance with less is not its)
     if float(s.get("pcie_bw") or 0) > float(info.get("pcie_bw") or 0): return False   # (--pcie: a slower link is not its)
+    # (-R: the host RAM the renter would ask for it - an instance rented for another job has what that job asked: job 1375's
+    # -R 192 ran on a 123 GB PRO 6000 rented for a job without -R, and its arm was OOM-killed, 2026-12-19. One recorded before
+    # cpu_ram was kept: taken only by jobs within [vast.filters] ram_gb, what every rent asks)
+    F = cfg["vast"]["filters"]; rn = ram_need(F, s.get("ram"))
+    if rn > float(F.get("ram_gb") or 0):
+        if info.get("cpu_ram") is None or float(info["cpu_ram"]) < rn * 1024: return False
     if info.get("disk_free_gb") is not None:   # (free disk after its last job: room for this one - its --disk, else [vast] disk_gb, times
         # [vast] reuse_free_frac (0.5: a fresh instance has its image on it too), at least reuse_min_free_gb (5))
         V = cfg["vast"]

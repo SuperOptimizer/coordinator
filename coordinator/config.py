@@ -21,7 +21,7 @@ DEFAULTS = {
         "max_instances": 3, "max_renting": 2, "reuse_min_free_gb": 5, "reuse_free_frac": 0.5, "keep_root": [], "idle_destroy": 1200, "deploy_wait": 480, "blacklist_days": 1.0,
         "filters": {"verified": True, "reliability": 0.95, "net_usd_per_tb": 3.0, "storage_usd_gb_month": 0.30,
                     "gpu_gb": 15.5, "cpus": 8, "ram_gb": 30, "cuda": 12.8, "compute_cap": [], "gpu_names": [],
-                    "min_down_mbps_for_big": 200, "pcie_bw_min": 0},
+                    "min_down_mbps_for_big": 200, "pcie_bw_min": 0, "ram_cgroup_frac": 0.95},
         # (GPU choice: a job naming no GPU (-g/--gpu) gets default_gpus, cheapest first, while its memory (-M/--mem) fits
         # cheap_gb; above that any GPU the filters allow; --target (timing that decides a setup) gets target_gpus)
         "default_gpus": [], "cheap_gb": 16, "target_gpus": [],

@@ -13,6 +13,12 @@ def cold_s(cores):   # (a cold winding compile's seconds against the host's core
         if c <= b: return ta + (tb - ta) * (c - a) / (b - a)
     return 13.9
 
+def ram_need(f, ram):
+    """the offer RAM (GB) a job's -R GB needs: the container's memory limit is under the offer's cpu_ram (a PRO 6000 offer of
+    123 GB gave a 118 GB cgroup), so -R is divided by [vast.filters] ram_cgroup_frac (0.95)"""
+    r = float(ram or 0)
+    return r / float(f.get("ram_cgroup_frac") or 1) if r > 0 else 0.0
+
 class Vast:
     def __init__(self, cfg):
         self.c = cfg["vast"]; self.cfg = cfg
@@ -46,7 +52,7 @@ class Vast:
              "reliability2": {"gte": f["reliability"]},
              "inet_down_cost": {"lte": f["net_usd_per_tb"] / 1000}, "inet_up_cost": {"lte": f["net_usd_per_tb"] / 1000},
              "gpu_ram": {"gte": max(f["gpu_gb"] * 1024, float(want.get("vram") or 0) * 1024 * 0.97)},   # (daemon.vram_ok: one test)
-             "cpu_cores_effective": {"gte": f["cpus"]}, "cpu_ram": {"gte": max(f["ram_gb"], float(want.get("ram") or 0)) * 1024},
+             "cpu_cores_effective": {"gte": f["cpus"]}, "cpu_ram": {"gte": max(f["ram_gb"], ram_need(f, want.get("ram"))) * 1024},
              "disk_space": {"gte": d}, "cuda_max_good": {"gte": f["cuda"]}, "type": "bid" if bid else "on-demand",
              "order": [["dph_total", "asc"]], "limit": n}
         if f["verified"]: q["verified"] = {"eq": True}
@@ -209,7 +215,7 @@ class Vast:
                 print(f"vast: offer {o['id']} refused", file=sys.stderr); self.unspend(name); continue
             info = {"id": r["new_contract"], "offer": o["id"], "rate": o["_rate"], "bid": bid, "t": int(time.time()),
                     "gpu": o.get("gpu_name"), "num_gpus": o.get("num_gpus"), "gpu_ram": o.get("gpu_ram"),
-                    "pcie_bw": o.get("pcie_bw"), "gpu_lanes": o.get("gpu_lanes"), "machine": o.get("machine_id"),
+                    "pcie_bw": o.get("pcie_bw"), "gpu_lanes": o.get("gpu_lanes"), "machine": o.get("machine_id"), "cpu_ram": o.get("cpu_ram"),
                     "driver": o.get("driver_version"), "inet_down": o.get("inet_down"), "inet_up": o.get("inet_up"),
                     "disk": float(want.get("disk") or self.c["disk_gb"])}
             json.dump(info, open(os.path.join(d, "create.json"), "w"))

@@ -56,6 +56,7 @@ storage_usd_gb_month = 0.30
 gpu_gb = 15.5
 cpus = 8
 ram_gb = 30
+ram_cgroup_frac = 0.95                         # a job's -R GB asks offers of -R / this: the container gets less than the offer says
 pcie_bw_min = 0                                # host-to-GPU GB/s (vast pcie_bw); a job asks more with --pcie
 compute_cap = [1200]                          # empty: any
 gpu_names = []                                # e.g. ["RTX 5090", "RTX 5060 Ti"]
