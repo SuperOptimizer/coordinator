@@ -12,6 +12,9 @@
       -g, --gpu GPU,...  acceptable GPU names ("RTX 5090", or "5090"). Without it: the site's cheap default GPUs
                  ([vast] default_gpus) while -M fits cheap_gb, else any that fits   -n N   GPUs (one box)
     --disk GB    the instance's disk (default [vast] disk_gb: 40; data-heavy runs ask more)
+    --down Mb/s  min download: the offer's advertised, and measured on the instance before it is taken ([vast] speedtest_url;
+                 under speed_frac (0.5) of it: destroyed, the machine left out). --in GB: what the job fetches - each offer
+                 charged its download time at its rate, so a fast host wins when the data is big (jobs fetching a 40+ GB bank)
     --pcie GB/s  min host-to-GPU link (vast's pcie_bw; default [vast.filters] pcie_bw_min: 0, any). Jobs that offload to host
                  memory every step want 45 (PCIe 5 x16 hosts read 52-55, the slow ones 24-28 at the same price)
     -M, --mem GB min VRAM per GPU  -R GB  min host RAM (default: [vast.filters] ram_gb; jobs over 1 h rent on-demand)          --target   timing that decides a setup: the site's target_gpus
@@ -122,8 +125,8 @@ def submit(a):
         if x == "--why": spec["why"] = a[i + 1]; i += 2; continue   # (why it names a costly GPU: -g 5090)   # (a lost or preempted instance: requeued, same CMD and spec)
         v = a[i + 1]
         k = {"-k": "kind", "-o": "owner", "-w": "where", "-t": "maxtime", "-s": "sha", "-d": "dedupe", "-r": "repo",
-             "-n": "ngpu", "-M": "vram", "--mem": "vram", "-C": "cwd", "-R": "ram", "--disk": "disk", "--pcie": "pcie_bw"}.get(x)
-        if k: spec[k] = int(v) if k in ("maxtime", "ngpu") else float(v) if k in ("vram", "ram", "disk", "pcie_bw") else v
+             "-n": "ngpu", "-M": "vram", "--mem": "vram", "-C": "cwd", "-R": "ram", "--disk": "disk", "--pcie": "pcie_bw", "--down": "down_mbps", "--in": "in_gb"}.get(x)
+        if k: spec[k] = int(v) if k in ("maxtime", "ngpu") else float(v) if k in ("vram", "ram", "disk", "pcie_bw", "down_mbps", "in_gb") else v
         elif x in ("-g", "--gpu"):   # ("5090" means "RTX 5090")
             spec["gpu"] = [n if not re.fullmatch(r"\d{4}( Ti)?", n) else "RTX " + n for n in v.split(",")]
         elif x == "-a": spec["after"].append(int(v))

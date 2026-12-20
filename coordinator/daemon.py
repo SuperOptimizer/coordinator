@@ -284,6 +284,8 @@ def fits(cfg, s, h):
     # (-R: the host RAM the renter would ask for it - an instance rented for another job has what that job asked: job 1375's
     # -R 192 ran on a 123 GB PRO 6000 rented for a job without -R, and its arm was OOM-killed, 2026-12-19. One recorded before
     # cpu_ram was kept: taken only by jobs within [vast.filters] ram_gb, what every rent asks)
+    dm = float(s.get("down_mbps") or 0)   # (--down: the advertised download, and the measured one where there is one)
+    if dm > 0 and (float(info.get("inet_down") or 0) < dm or float(info.get("down_meas") if info.get("down_meas") is not None else dm) < dm * float(cfg["vast"].get("speed_frac", 0.5))): return False
     F = cfg["vast"]["filters"]; rn = ram_need(F, s.get("ram"))
     if rn > float(F.get("ram_gb") or 0):
         if info.get("cpu_ram") is None or float(info["cpu_ram"]) < rn * 1024: return False
@@ -615,7 +617,7 @@ def scale(cfg, c, want, vs):
         kd = cfg["kinds"].get(s["kind"], {})
         # (on-demand for a long job: an outbid interruptible loses its hours - the 5090s were outbid within minutes, 2026-12-11)
         long_ = longjob(cfg, s)
-        want_ = {"ondemand": bool(s.get("ondemand")) or long_, "ram": s.get("ram"), "fallback": fallback(cfg, s), "disk": s.get("disk"), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "pcie_bw": s.get("pcie_bw"), "profile": kd.get("profile"),
+        want_ = {"ondemand": bool(s.get("ondemand")) or long_, "ram": s.get("ram"), "fallback": fallback(cfg, s), "disk": s.get("disk"), "gpu": gpus(cfg, s), "ngpu": s.get("ngpu"), "vram": s.get("vram"), "pcie_bw": s.get("pcie_bw"), "down_mbps": s.get("down_mbps"), "in_gb": s.get("in_gb"), "profile": kd.get("profile"),
                  "require": s.get("require") or []}
         os.makedirs(os.path.join(cfg["state_dir"], "rent"), exist_ok=True)
         try: os.remove(os.path.join(cfg["state_dir"], "vast", name, "ssh"))

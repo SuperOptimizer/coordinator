@@ -60,6 +60,8 @@ class Vast:
         # memory are synchronous pays a slow link every step: PCIe 5 x16 offers read 52-55, the slow half 24-28 at one price)
         pb = max(float(f.get("pcie_bw_min") or 0), float(want.get("pcie_bw") or 0))
         if pb > 0: q["pcie_bw"] = {"gte": pb}
+        # (--down Mb/s: the offer's advertised download at least that - a job fetching 40+ GB; the measured one is checked at rent)
+        if float(want.get("down_mbps") or 0) > 0: q["inet_down"] = {"gte": float(want["down_mbps"])}
         if f["compute_cap"]: q["compute_cap"] = {"in": f["compute_cap"]}
         names = want.get("gpu") or f["gpu_names"]
         # ([vast] paused_gpus: GPU names not rented at all - a class under investigation; a -g of only those finds no offer)
@@ -69,6 +71,7 @@ class Vast:
         if names: q["gpu_name"] = {"in": names}
         elif pz: q["gpu_name"] = {"notin": sorted(pz)}
         gi, go, hrs = self.c["profiles"].get(want.get("profile") or "light", [0, 0, 1])
+        if want.get("in_gb") is not None: gi = float(want["in_gb"])   # (--in GB: what the job fetches, charged at each offer's download)
         out = []
         for o in self.call("POST", "bundles/", q).get("offers", []):
             if (o.get("storage_cost") or 0) > f["storage_usd_gb_month"]: continue
@@ -232,6 +235,15 @@ class Vast:
             if self.wait_ssh(name, info["id"], self.c["deploy_wait"]):
                 self.boot(o.get("machine_id"), time.time() - t_up)
                 info["tags"] = self.probe(name); self.remember(o.get("machine_id"), info["tags"])
+                # (--down: the download measured on the instance - an offer advertising 3.9 Gb/s fetched a job's bank at 22 MB/s
+                # from the data host, job 1373's $0.85 with no step, 2026-12-19. Under [vast] speed_frac (0.5) of --down: destroyed,
+                # the machine left out slow_ban_hours. Needs [vast] speedtest_url, a large file on the host the jobs fetch from)
+                dm = float(want.get("down_mbps") or 0)
+                if dm > 0 and self.c.get("speedtest_url"):
+                    info["down_meas"] = self.speed(name)
+                    if info["down_meas"] is not None and info["down_meas"] < dm * float(self.c.get("speed_frac", 0.5)):
+                        print(f"vast: {name} downloads at {info['down_meas']:.0f} Mb/s (--down {dm:g}): destroyed, machine left out", file=sys.stderr)
+                        self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id"), hours=self.c.get("slow_ban_hours", 2)); self.unspend(name); continue
                 json.dump(info, open(os.path.join(d, "create.json"), "w"))
                 if set(want.get("require") or []) <= set(info["tags"]): return info
                 print(f"vast: {name} lacks {sorted(set(want['require']) - set(info['tags']))} (tags {info['tags']}): destroyed, next offer", file=sys.stderr)
@@ -267,6 +279,17 @@ echo "$a|$v|$b"
         if b.strip().isdigit() and int(b) > 256 << 20: tags.append("bar1-large")
         if v.strip(): tags.append("drv-" + v.strip().split(".")[0])
         return tags
+
+    def speed(self, name):
+        """the instance's download from [vast] speedtest_url, Mb/s: its first speedtest_mb MB (256), 30 s at most; None if it failed"""
+        import subprocess
+        mb = int(self.c.get("speedtest_mb", 256)); u = self.c["speedtest_url"]
+        cmd = f"curl -sfL -r 0-{mb * 1048576 - 1} -m 30 -o /dev/null -w '%{{speed_download}}' '{u}'"
+        try: out = subprocess.run(["sh", os.path.join(self.dir, name, "ssh"), cmd], capture_output=True, text=True, timeout=60,
+                                  stdin=subprocess.DEVNULL).stdout.strip().split()[-1]
+        except Exception: return None
+        try: return float(out) * 8 / 1e6
+        except ValueError: return None
 
     def remember(self, machine, tags):   # (a machine's tags, for searches that require one: STATE/vast/machines.json)
         p = os.path.join(self.dir, "machines.json")
