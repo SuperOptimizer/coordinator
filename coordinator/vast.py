@@ -50,6 +50,10 @@ class Vast:
              "disk_space": {"gte": d}, "cuda_max_good": {"gte": f["cuda"]}, "type": "bid" if bid else "on-demand",
              "order": [["dph_total", "asc"]], "limit": n}
         if f["verified"]: q["verified"] = {"eq": True}
+        # (host-to-GPU link, GB/s: [vast.filters] pcie_bw_min, or the job's --pcie when higher - a job whose offloads to host
+        # memory are synchronous pays a slow link every step: PCIe 5 x16 offers read 52-55, the slow half 24-28 at one price)
+        pb = max(float(f.get("pcie_bw_min") or 0), float(want.get("pcie_bw") or 0))
+        if pb > 0: q["pcie_bw"] = {"gte": pb}
         if f["compute_cap"]: q["compute_cap"] = {"in": f["compute_cap"]}
         names = want.get("gpu") or f["gpu_names"]
         # ([vast] paused_gpus: GPU names not rented at all - a class under investigation; a -g of only those finds no offer)

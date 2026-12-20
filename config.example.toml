@@ -53,6 +53,7 @@ storage_usd_gb_month = 0.30
 gpu_gb = 15.5
 cpus = 8
 ram_gb = 30
+pcie_bw_min = 0                                # host-to-GPU GB/s (vast pcie_bw); a job asks more with --pcie
 compute_cap = [1200]                          # empty: any
 gpu_names = []                                # e.g. ["RTX 5090", "RTX 5060 Ti"]
 [vast.caps]                                   # $/h per purpose, and in all (the account's every instance counts)
