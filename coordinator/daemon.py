@@ -72,16 +72,26 @@ def write_runner(cfg, j, h):
         jid = j["id"]
         unsec = "; ".join(f'rm -f {cfg["secrets"][n]["dest"]}.{jid}; [ "$(readlink {cfg["secrets"][n]["dest"]})" = {cfg["secrets"][n]["dest"]}.{jid} ] && rm -f {cfg["secrets"][n]["dest"]}'
                           for n in s.get("secrets", []))
-        down = "; ".join(x for x in ((kill_jobs(jid) if h["kind"] == "vast" else ""), unsec) if x)
+        # (an instance's /root after the job: what the job made there - top-level names not there before it, but the checkout
+        # dir w, the shipped mcc and the kernel cache - removed, unless --keep-files or --keep-warm (its owner's next job wants
+        # them). Ink job 1357 failed in 10 s on a full disk: job 1352 had filled q3's 40 GB, 2026-12-19)
+        P_ = f"/root/.coord-pre.{jid}"
+        kr = "|".join(["w", "cache", "mcc", "mcc-*", "mcc.rev", ".coord-pre.*"] + [x for x in cfg["vast"].get("keep_root") or [] if re.fullmatch(r"[A-Za-z0-9._*-]+", x)])
+        clean = (f'[ -f {P_} ] && {{ for e_ in /root/* /root/.[!.]*; do [ -e "$e_" ] || continue; b_=${{e_##*/}}; case $b_ in {kr}) continue;; esac; '
+                 f'grep -qxF "$b_" {P_} || rm -rf "$e_"; done; rm -f {P_}; }}; true') if h["kind"] == "vast" and not s.get("keepfiles") and not s.get("keepwarm") else ""
+        # (and its free disk after that, in KB, jobs/ID/diskfree: finish() keeps it on the host; fits() reuses it for a job only with room)
+        dfl = f"{R} 'df -Pk /root' < /dev/null 2>/dev/null | awk 'NR==2{{print $4}}' > {q(jd)}/diskfree" if h["kind"] == "vast" else ""
+        down = "; ".join(x for x in ((kill_jobs(jid) if h["kind"] == "vast" else ""), unsec, clean) if x)
         # (rc starts as 255 - not run, the host's fault: requeued - and is 0 only from the moment the job's own command runs: an
         # early end (ssh refused, a step not reaching the host) recorded "done rc=0" with nothing run, job 169, 2026-12-13)
         L += [f"cd {q(out)} || exit 1", "rc=255",
               # (however the runner ends - done, failed, cancelled (SIGTERM): the job's processes there killed, its secrets gone)
               # (a function, not a trap's quoted text - its quoting nested in the trap's broke the script; and the exit file the
               # first trap wrote: a second EXIT trap replaces the first)
-              (f"down() {{ {R} {q(down if R != 'sh -c' else unsec)} < /dev/null; [ -f {q(jd)}/exit ] || {{ wx ${{rc:-1}}; }}; }}\n"
+              (f"down() {{ {R} {q(down if R != 'sh -c' else unsec)} < /dev/null; {dfl + '; ' if dfl else ''}[ -f {q(jd)}/exit ] || {{ wx ${{rc:-1}}; }}; }}\n"
                "trap 'down; exit $rc' EXIT INT TERM") if (down if R != "sh -c" else unsec) else "",
               f"echo \"coord: job {j['id']} on {h['name']}\""] + (preflight(jd, R) + fresh(jd, R) if h["kind"] == "vast" else [])
+        if clean: L += [f"{R} {q(f'ls -A /root/ > {P_}')} < /dev/null || true"]   # (what /root held before the job)
         for n in s.get("secrets", []):   # (over ssh's stdin into a 600 file: never a command line, env or API body)
             sc = cfg["secrets"][n]; f = os.path.expanduser(sc["file"])
             put = f"umask 077; cat > {sc['dest']}.{jid} && ln -sfn {sc['dest']}.{jid} {sc['dest']}"
@@ -176,9 +186,11 @@ def write_runner(cfg, j, h):
         for f in s.get("fetch", []):
             L += [f"mkdir -p \"$(dirname {q(f)})\" && {R} {q(f'cat {W}/{f}')} < /dev/null > {q(f)} || echo 'coord: no {f}'"]
         if hpost: L += ["ph post", f"{R} {q(f'cd {W} && {pre} {hpost}')} < /dev/null"]
+        if clean: L += ["ph clean", f"{R} {q(clean)} < /dev/null"]   # (before the exit file: finish() sees the disk after it)
+        if dfl: L += [dfl]
     L += ["ph end" if s.get("repo") or h["kind"] != "local" else "", f"wx $rc"]
     open(os.path.join(jd, "run.sh"), "w").write("\n".join(x for x in L if x) + "\n")
-    for f in ("exit", "owner"):   # (an earlier attempt's: not this one's result; and its runner no longer the owner)
+    for f in ("exit", "owner", "diskfree"):   # (an earlier attempt's: not this one's result; and its runner no longer the owner)
         try: os.remove(os.path.join(jd, f))
         except FileNotFoundError: pass
     p = subprocess.Popen(["sh", os.path.join(jd, "run.sh")], start_new_session=True, stdin=subprocess.DEVNULL,
@@ -266,8 +278,13 @@ def fits(cfg, s, h):
     if int(s.get("ngpu") or 1) != int(info.get("num_gpus") or 1): return False
     if not vram_ok(s.get("vram"), info.get("gpu_ram")): return False
     if not set(s.get("require") or []) <= set(info.get("tags") or []): return False
-    if float(s.get("disk") or 0) > float(info.get("disk") or 1e9): return False
-    if float(s.get("pcie_bw") or 0) > float(info.get("pcie_bw") or 0): return False   # (--pcie: a slower link is not its)   # (--disk: an instance with less is not its)
+    if float(s.get("disk") or 0) > float(info.get("disk") or 1e9): return False   # (--disk: an instance with less is not its)
+    if float(s.get("pcie_bw") or 0) > float(info.get("pcie_bw") or 0): return False   # (--pcie: a slower link is not its)
+    if info.get("disk_free_gb") is not None:   # (free disk after its last job: room for this one - its --disk, else [vast] disk_gb, times
+        # [vast] reuse_free_frac (0.5: a fresh instance has its image on it too), at least reuse_min_free_gb (5))
+        V = cfg["vast"]
+        need = max(float(V.get("reuse_min_free_gb", 5)), float(s.get("disk") or V.get("disk_gb") or 0) * float(V.get("reuse_free_frac", 0.5)))
+        if float(info["disk_free_gb"]) < need: return False
     if (s.get("ondemand") or longjob(cfg, s)) and info.get("bid"):
         return False   # (preempted once, or a long job: on-demand instances only)
     return True
@@ -305,6 +322,12 @@ def finish(cfg, c, j, rc, t0, t1, state=None):
                   (time.time(), b, h["name"]))
         if s.get("keepwarm") and h["kind"] == "vast":   # (submit --keep-warm: kept for its owner's next job, not the idle limit)
             hi = json.loads(h["info"] or "{}"); hi.update(keep_until=time.time() + 60 * s["keepwarm"], keep_owner=j["owner"])
+            c.execute("UPDATE hosts SET info=? WHERE name=?", (json.dumps(hi), h["name"]))
+        try: fk = int(open(os.path.join(jd, "diskfree")).read().split()[0])
+        except (OSError, ValueError, IndexError): fk = None
+        if fk is not None and h["kind"] == "vast":   # (the instance's free disk after the job: fits() reads it)
+            r_ = c.execute("SELECT info FROM hosts WHERE name=?", (h["name"],)).fetchone()
+            hi = json.loads((r_[0] if r_ else None) or "{}"); hi.update(disk_free_gb=round(fk * 1024 / 1e9, 1), disk_free_t=time.time())
             c.execute("UPDATE hosts SET info=? WHERE name=?", (json.dumps(hi), h["name"]))
     dd = os.path.join(cfg["state_dir"], "done", j["owner"]); os.makedirs(dd, exist_ok=True)
     open(os.path.join(dd, str(j["id"])), "w").write(f"{st} {rc} {jd}/out\n")

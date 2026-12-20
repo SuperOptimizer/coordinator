@@ -18,7 +18,7 @@ DEFAULTS = {
     "local": {},     # NAME = {gpu = N | absent for a CPU slot, kinds = [...], lock = PATH, type = "..."}
     "vast": {
         "enabled": False, "key_file": "", "label_prefix": "cq-", "image": "", "disk_gb": 100,
-        "max_instances": 3, "max_renting": 2, "idle_destroy": 1200, "deploy_wait": 480, "blacklist_days": 1.0,
+        "max_instances": 3, "max_renting": 2, "reuse_min_free_gb": 5, "reuse_free_frac": 0.5, "keep_root": [], "idle_destroy": 1200, "deploy_wait": 480, "blacklist_days": 1.0,
         "filters": {"verified": True, "reliability": 0.95, "net_usd_per_tb": 3.0, "storage_usd_gb_month": 0.30,
                     "gpu_gb": 15.5, "cpus": 8, "ram_gb": 30, "cuda": 12.8, "compute_cap": [], "gpu_names": [],
                     "min_down_mbps_for_big": 200, "pcie_bw_min": 0},

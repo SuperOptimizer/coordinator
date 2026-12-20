@@ -21,6 +21,8 @@
       -S SECRET    a configured secret put on the instance for the job (ssh stdin, mode 600, deleted after)
       --keep-warm MIN  keep its instance up to MIN (<= 15) minutes after it, for your next job (submit
                    again soon: it lands warm, no boot or setup). Without it an idle instance goes after [vast] idle_destroy
+      --keep-files  keep what it made in the instance's /root (default: removed after it, but the checkout, mcc and
+                   kernel cache; --keep-warm keeps them too). An instance is reused only with free disk for the job
       --why REASON  required with -g 5090 / PRO 6000 (over 24 GB in one card, its timing, a bug only it shows): kept in the
                    spec and the job's events. Without -g the job gets the default card (5060 Ti up to 16 GB, mid_gpus up to 24)
       -A           every further `--` group is one arm of an A/B: arms run in turn on one host
@@ -116,6 +118,7 @@ def submit(a):
         if x == "-A": armed = True; i += 1; continue
         if x == "--target": spec["target"] = True; i += 1; continue
         if x == "--resume": spec["resume"] = True; i += 1; continue
+        if x == "--keep-files": spec["keepfiles"] = True; i += 1; continue   # (what it made in the instance's /root kept after it)
         if x == "--why": spec["why"] = a[i + 1]; i += 2; continue   # (why it names a costly GPU: -g 5090)   # (a lost or preempted instance: requeued, same CMD and spec)
         v = a[i + 1]
         k = {"-k": "kind", "-o": "owner", "-w": "where", "-t": "maxtime", "-s": "sha", "-d": "dedupe", "-r": "repo",
