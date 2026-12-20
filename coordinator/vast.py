@@ -191,7 +191,7 @@ class Vast:
         pb = set(self.c.get("paused_bid_gpus") or [])
         if bid and pb and want.get("gpu") and set(want["gpu"]) <= pb: bid = False
         mine = {i.get("machine_id") for i in self.instances(all_labels=True)} | self.blacklist() | self.lacking(want.get("require") or [])
-        tried = 0
+        tried = 0; capmsg = None; refused = 0
         offers = self.search(want, bid)
         if not offers and want.get("fallback"):   # (no default card offered - the 5060 Ti: the next cheapest class, said in the log)
             offers = self.search(dict(want, gpu=want["fallback"]), bid)
@@ -205,10 +205,15 @@ class Vast:
         for o in offers:
             if o.get("machine_id") in mine: continue
             if o["_rate"] > cx * low.get(o.get("gpu_name"), o["_rate"]): over += 1; continue
+            # (a cap refusal tries the next offer, cheaper per hour though scored worse: job 1406's best-scored PRO 6000 was
+            # $2.52/h, over the train cap, and its refusal raised while $1.40 offers that fit went untried, 2026-12-19)
+            ok, msg = self.spend(o["_rate"], purpose, name)
+            if not ok:
+                capmsg = msg; refused += 1
+                if refused >= 12: break   # (each check lists the account's instances: a bounded walk)
+                continue
             tried += 1
             if tried > 4: break
-            ok, msg = self.spend(o["_rate"], purpose, name)
-            if not ok: raise RuntimeError(msg)
             body = {"client_id": "me", "image": self.c["image"], "disk": float(want.get("disk") or self.c["disk_gb"]), "label": self.c["label_prefix"] + name,
                     "runtype": "args", "env": {"PUBLIC_KEY": pk, "-p 22:22": "1"}}
             if bid: body["price"] = o["_price"]
@@ -252,6 +257,7 @@ class Vast:
             # (slow to start - a large image pulled - is not a broken machine: left out 2 h, not blacklist_days)
             self.call("DELETE", f"instances/{info['id']}/"); self.ban(o.get("machine_id"), hours=self.c.get("slow_ban_hours", 2)); self.unspend(name)
             self.boot(o.get("machine_id"), self.c["deploy_wait"])
+        if capmsg and not tried: raise RuntimeError(capmsg)
         raise RuntimeError("vast: no offer came up" if tried else "vast: no offer passes the filters")
 
     PROBE = r"""a=$(sed -n 's/^RmProfilingAdminOnly: *//p' /proc/driver/nvidia/params 2>/dev/null)
