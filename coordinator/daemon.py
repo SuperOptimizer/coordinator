@@ -446,8 +446,14 @@ def place(cfg, c):
     def mine(h, jid):
         rj = json.loads(h["info"] or "{}").get("job")
         return h["kind"] != "vast" or rj in (None, jid) or rj not in queued
+    # (a full pool and a job that must rent: a job of a lower priority class does not take a free instance - it is left
+    # idle, released after idle_destroy, and the slot rents for the waiting job. S2 pilot 1432 (train) waited behind
+    # 5060 Ti perf jobs that took every instance freed, 2026-12-19)
+    full = c.execute("SELECT count(*) FROM hosts WHERE kind='vast'").fetchone()[0] >= cfg["vast"].get("max_instances", 8)
+    starve = None
     for j in qd:
         s = json.loads(j["spec"])
+        pr = K.get(j["kind"], {}).get("prio", 9)
         hosts = [h for h in c.execute("SELECT * FROM hosts").fetchall() if fits(cfg, s, h) and mine(h, j["id"])
                  and json.loads(h["info"] or "{}").get("for") in (None, s["kind"], *([] if json.loads(h["info"] or "{}").get("for") in waiting else [json.loads(h["info"] or "{}").get("for")]))]
         # (an instance rented for a kind serves that kind while it has jobs waiting; others only when it has none)
@@ -456,8 +462,11 @@ def place(cfg, c):
         else:
             key = bkey(s)
             hosts.sort(key=lambda h: (key not in h["builds"].split(), h["rate"]))
+        if starve is not None and pr > starve: hosts = [h for h in hosts if h["kind"] != "vast"]
         if not hosts:
-            if s["where"] == "vast": want.append((j, s))
+            if s["where"] == "vast":
+                want.append((j, s))
+                if full and starve is None: starve = pr
             continue
         h = hosts[0]
         pid = write_runner(cfg, j, h)
