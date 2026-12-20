@@ -27,5 +27,12 @@ c.execute("DELETE FROM hosts WHERE name='vast:q0'")   # (the pool not full: the 
 daemon.place(cfg, c)
 st = {r[0]: r[1] for r in c.execute("SELECT id, state FROM jobs")}
 assert st == {1: "queued", 2: "running"}, st
+# (a train job that no offer passed 3 times does not hold the free instance)
+c.execute("UPDATE jobs SET state='queued', host=NULL WHERE id=2"); c.execute("UPDATE hosts SET state='idle', job=NULL WHERE name='vast:q1'")
+host("vast:q0", "busy")
+daemon.NOOFFER[("train", json.dumps(list(daemon.shape_of(cfg, tr))))] = 3
+daemon.place(cfg, c)
+st = {r[0]: r[1] for r in c.execute("SELECT id, state FROM jobs")}
+assert st == {1: "queued", 2: "running"}, st
 print("PASS")
 PY

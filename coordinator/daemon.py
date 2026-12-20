@@ -427,6 +427,11 @@ def reap(cfg, c, vs):
                           f"{(vst.get('status_msg') or '')[:80]!r}, machine {vst.get('machine_id')}{', interruptible' if vst.get('is_bid') else ''})", j["id"], h["name"])
                 else: c.execute("UPDATE hosts SET state='idle', job=NULL, fails=fails+1 WHERE name=?", (h["name"],))
 
+def shape_of(cfg, s):
+    """what a rental for job spec s asks (the key of BACKOFF, CAPWAIT and NOOFFER with its kind)"""
+    return (tuple(gpus(cfg, s) or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0), tuple(sorted(s.get("require") or ())),
+            bool(s.get("ondemand")))
+
 def place(cfg, c):
     qd = c.execute("SELECT * FROM jobs WHERE state='queued'").fetchall()
     if not qd: return []
@@ -466,7 +471,7 @@ def place(cfg, c):
         if not hosts:
             if s["where"] == "vast":
                 want.append((j, s))
-                if full and starve is None: starve = pr
+                if full and starve is None and NOOFFER.get((s["kind"], json.dumps(list(shape_of(cfg, s)))), 0) < 3: starve = pr
             continue
         h = hosts[0]
         pid = write_runner(cfg, j, h)
@@ -487,6 +492,8 @@ def n_kind(c, k):
     return sum(1 for x in c.execute("SELECT info FROM hosts WHERE kind='vast' AND state IN ('idle','busy','busydrain','draining','lost')").fetchall()
                if json.loads(x["info"] or "{}").get("for") == k)
 
+NOOFFER = {}   # (kind, shape) -> its rentals failed in a row (no offer, none came up): past 3 it no longer holds free
+# instances back from lower classes (a train job no offer passed held the pool's freed slots, 2026-12-20)
 BACKOFF = {}   # (kind, shape) -> time before which it does not rent again (its last rental failed)
 
 def rent_main(cfg, name, want, purpose):   # (the renter process: blocking; the daemon reads create.json and ssh after)
@@ -539,6 +546,7 @@ def scale(cfg, c, want, vs):
                 c.execute("UPDATE hosts SET state='idle', rate=?, type=?, used=?, info=? WHERE name=?",
                           (info.get("rate", 0), info.get("gpu"), now, json.dumps(info), h["name"]))
                 ev(c, f"up: {info.get('gpu')} x{info.get('num_gpus')} ${info.get('rate', 0):.3f}/h, created {int(info.get('t') or now)}", host=h["name"])
+                NOOFFER.pop((hi0.get("for"), json.dumps(hi0.get("want"))), None)
             else:
                 # (its reason, the renter's last line - a spend cap, no offer, none came up: the event said only "rental failed"
                 # and it repeated every 2 min for hours, 2026-12-13)
@@ -555,6 +563,7 @@ def scale(cfg, c, want, vs):
                 else:   # (no offer, none came up: that kind and shape not again for 2 min)
                     ev(c, f"rental failed: {why[:200]}", host=h["name"])
                     BACKOFF[(hi.get("for"), json.dumps(hi.get("want")))] = now + V.get("backoff", 120)
+                    k_ = (hi.get("for"), json.dumps(hi.get("want"))); NOOFFER[k_] = NOOFFER.get(k_, 0) + 1
         elif h["state"] == "idle" and vs is not None and vs.get(n, ("gone",))[0] not in ("running", "loading"):
             # (an idle instance outbid, exited or gone: destroyed at once - a stopped one still bills its disk)
             DESTROY.append(n); c.execute("DELETE FROM hosts WHERE name=?", (h["name"],))
@@ -596,8 +605,7 @@ def scale(cfg, c, want, vs):
     renting = sum(1 for h in vh if h["state"] == "renting")
     seen = set(); why = []
     for j, s in want:
-        shape = (tuple(gpus(cfg, s) or ()), int(s.get("ngpu") or 1), float(s.get("vram") or 0), tuple(sorted(s.get("require") or ())),
-                 bool(s.get("ondemand")))
+        shape = shape_of(cfg, s)
         if shape in seen: continue   # (one rental per shape a pass: the next pass sees it renting)
         why.append(f"job {j['id']} ({s['kind']} {shape}): ")
         if any(fits(cfg, s, h) for h in vh): why[-1] += "a host fits"; continue   # (a host came up this pass: the next pass places the job there)
